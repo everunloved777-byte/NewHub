@@ -1,0 +1,2352 @@
+--[[ SOLARA HUB - carregador (mostra erros de compilacao e de execucao) ]]
+print("[Solara Hub] carregando...")
+local SOURCE = [===[
+--[[
+    SOLARA HUB  -  Luau / Roblox  -  compatível com Delta (e executores com as mesmas funções)
+    Funções do executor usadas: writefile, readfile, isfile, isfolder, makefolder, listfiles,
+    delfile, getcustomasset, request/http_request, gethui, cloneref
+    Arquivos salvos em: workspace/SolaraHub/  (config.json, parkours/*.json, icons/*.png)
+]]
+
+local env = (getgenv and getgenv()) or _G
+if env.SolaraHub and env.SolaraHub.Destroy then pcall(env.SolaraHub.Destroy) end
+
+local cloneref = cloneref or function(o) return o end
+local function svc(n) return cloneref(game:GetService(n)) end
+
+local Players            = svc("Players")
+local RunService         = svc("RunService")
+local UserInputService   = svc("UserInputService")
+local TweenService       = svc("TweenService")
+local HttpService        = svc("HttpService")
+local PathfindingService = svc("PathfindingService")
+local CoreGui            = svc("CoreGui")
+local Workspace          = svc("Workspace")
+local LocalPlayer        = Players.LocalPlayer
+
+local function has(f) return type(f) == "function" end
+
+------------------------------------------------------------------------------------------
+-- CONFIG
+------------------------------------------------------------------------------------------
+local CFG = {
+    Name = "Solara Hub",
+    Folder = "SolaraHub",
+    Stroke = 0.5,                       -- espessura de TODA UIStroke (fina)
+    BaseW = 640, BaseH = 420,
+    ScaleMin = 0.5, ScaleMax = 0.8,
+    Player = {
+        MaxStopAngle = 89,              -- aplicado em Humanoid.MaxSlopeAngle
+        WalkNormal = 16,
+        WalkRun = 30,
+        JumpPower = 50,
+        JumpHeight = 7.2,
+    },
+}
+
+local Hub = {}
+env.SolaraHub = Hub
+
+local Conns = {}
+local function on(signal, fn)
+    local c = signal:Connect(fn)
+    Conns[#Conns + 1] = c
+    return c
+end
+
+------------------------------------------------------------------------------------------
+-- ARQUIVOS
+------------------------------------------------------------------------------------------
+local ROOT = CFG.Folder
+local P_DIR, I_DIR, CFG_FILE = ROOT .. "/parkours", ROOT .. "/icons", ROOT .. "/config.json"
+local canFS = has(writefile) and has(readfile) and has(isfile) and has(isfolder) and has(makefolder)
+
+local FS = {}
+function FS.init()
+    if not canFS then return end
+    for _, d in ipairs({ ROOT, P_DIR, I_DIR }) do
+        if not isfolder(d) then pcall(makefolder, d) end
+    end
+end
+function FS.write(path, tbl)
+    if not canFS then return false end
+    return (pcall(function() writefile(path, HttpService:JSONEncode(tbl)) end))
+end
+function FS.read(path)
+    if not canFS or not isfile(path) then return nil end
+    local ok, r = pcall(function() return HttpService:JSONDecode(readfile(path)) end)
+    return ok and r or nil
+end
+function FS.delete(path)
+    if canFS and has(delfile) and isfile(path) then pcall(delfile, path) end
+end
+function FS.listParkours()
+    local out = {}
+    if not canFS or not has(listfiles) then return out end
+    local ok, files = pcall(listfiles, P_DIR)
+    if ok and type(files) == "table" then
+        for _, f in ipairs(files) do
+            local n = tostring(f):match("([^/\\]+)%.json$")
+            if n then out[#out + 1] = n end
+        end
+    end
+    table.sort(out)
+    return out
+end
+FS.init()
+
+local Config = {
+    theme = "Dark",
+    scale = UserInputService.TouchEnabled and 0.6 or 0.7,
+    px = 0.5, py = 0.5,
+}
+do
+    local saved = FS.read(CFG_FILE)
+    if type(saved) == "table" then
+        for k, v in pairs(saved) do if Config[k] ~= nil then Config[k] = v end end
+    end
+    Config.scale = math.clamp(tonumber(Config.scale) or 0.65, CFG.ScaleMin, CFG.ScaleMax)
+    Config.px = math.clamp(tonumber(Config.px) or 0.5, 0.05, 0.95)
+    Config.py = math.clamp(tonumber(Config.py) or 0.5, 0.05, 0.95)
+end
+local saveTok = 0
+local function saveConfig()
+    saveTok += 1
+    local t = saveTok
+    task.delay(0.4, function() if t == saveTok then FS.write(CFG_FILE, Config) end end)
+end
+
+------------------------------------------------------------------------------------------
+-- ÍCONES (Material Icons via HTTP -> arquivo -> getcustomasset)
+------------------------------------------------------------------------------------------
+local loadIcon
+do
+local httpRequest = (syn and syn.request) or (http and http.request) or http_request or request or (fluxus and fluxus.request)
+
+-- {categoria Material, nome Material, nome icons8}
+local ICONS = {
+    close = { "navigation", "close", "multiply" }, minimize = { "content", "remove", "minus" },
+    home = { "action", "home", "home" }, settings = { "action", "settings", "settings" },
+    add = { "content", "add", "plus-math" }, play = { "av", "play_arrow", "play" }, stop = { "av", "stop", "stop" },
+    delete = { "action", "delete", "trash" }, done = { "action", "done", "checkmark" }, save = { "content", "save", "save" },
+    palette = { "image", "palette", "paint-palette" }, size = { "action", "aspect_ratio", "resize-diagonal" },
+    run = { "maps", "directions_run", "running" }, danger = { "alert", "warning", "error" },
+    ceiling = { "editor", "vertical_align_top", "align-top" }, wall = { "action", "view_week", "brick-wall" },
+    edit = { "image", "edit", "pencil" }, back = { "navigation", "arrow_back", "back" },
+    sun = { "image", "wb_sunny", "sun" }, moon = { "image", "brightness_2", "moon-symbol" },
+    touch = { "action", "touch_app", "touchscreen" },
+}
+local PNG_SIG = "\137PNG\r\n\26\n"
+
+local function iconUrls(info)
+    local c, n, i8 = info[1], info[2], info[3]
+    return {
+        ("https://raw.githubusercontent.com/google/material-design-icons/master/png/%s/%s/materialicons/24dp/2x/baseline_%s_white_24dp.png"):format(c, n, n),
+        ("https://raw.githubusercontent.com/material-icons/material-icons-png/master/png/white/%s/baseline-2x.png"):format(n),
+        ("https://cdn.jsdelivr.net/gh/material-icons/material-icons-png@master/png/white/%s/baseline-2x.png"):format(n),
+        ("https://img.icons8.com/material-rounded/96/ffffff/%s.png"):format(i8),
+    }
+end
+
+local function validPng(body)
+    return type(body) == "string" and #body > 100 and body:sub(1, 8) == PNG_SIG
+end
+
+local assetCache, assetWait = {}, {}
+function loadIcon(key, cb)
+    if assetCache[key] ~= nil then cb(assetCache[key] or nil) return end
+    if assetWait[key] then table.insert(assetWait[key], cb) return end
+    assetWait[key] = { cb }
+    task.spawn(function()
+        local info, asset = ICONS[key], nil
+        if info and canFS and has(getcustomasset) then
+            local path = I_DIR .. "/" .. key .. ".png"
+            local good = false
+            if isfile(path) then
+                local ok, body = pcall(readfile, path)
+                good = ok and validPng(body)
+            end
+            if not good and httpRequest then
+                for _, url in ipairs(iconUrls(info)) do
+                    local ok, res = pcall(httpRequest, { Url = url, Method = "GET" })
+                    if ok and type(res) == "table" and (res.StatusCode == 200 or res.Success == true) and validPng(res.Body) then
+                        if pcall(writefile, path, res.Body) then good = true break end
+                    end
+                end
+            end
+            if good then
+                local ok, a = pcall(getcustomasset, path)
+                if ok and a and a ~= "" then asset = a end
+            else
+                warn("[Solara Hub] icone '" .. key .. "' sem PNG; usando versao vetorial")
+            end
+        end
+        assetCache[key] = asset or false
+        for _, f in ipairs(assetWait[key]) do pcall(f, asset) end
+        assetWait[key] = nil
+    end)
+end
+
+end
+
+------------------------------------------------------------------------------------------
+-- TEMAS
+------------------------------------------------------------------------------------------
+local Themes = {
+    Dark = {
+        bg = Color3.fromRGB(17, 17, 21), panel = Color3.fromRGB(26, 26, 32), elem = Color3.fromRGB(34, 34, 42),
+        hover = Color3.fromRGB(48, 48, 59), stroke = Color3.fromRGB(88, 88, 106), text = Color3.fromRGB(238, 238, 246),
+        sub = Color3.fromRGB(150, 150, 168), accent = Color3.fromRGB(255, 176, 59), onAccent = Color3.fromRGB(28, 20, 6),
+        danger = Color3.fromRGB(232, 84, 84), onDanger = Color3.fromRGB(255, 255, 255),
+    },
+    Light = {
+        bg = Color3.fromRGB(245, 245, 249), panel = Color3.fromRGB(255, 255, 255), elem = Color3.fromRGB(235, 235, 243),
+        hover = Color3.fromRGB(222, 222, 233), stroke = Color3.fromRGB(176, 176, 194), text = Color3.fromRGB(28, 28, 36),
+        sub = Color3.fromRGB(102, 102, 120), accent = Color3.fromRGB(238, 138, 18), onAccent = Color3.fromRGB(255, 255, 255),
+        danger = Color3.fromRGB(212, 62, 62), onDanger = Color3.fromRGB(255, 255, 255),
+    },
+}
+if not Themes[Config.theme] then Config.theme = "Dark" end
+local Theme = Themes[Config.theme]
+local Bound, ThemeHooks = {}, {}
+
+------------------------------------------------------------------------------------------
+-- HELPERS DE UI
+------------------------------------------------------------------------------------------
+local function new(class, props, parent)
+    local o = Instance.new(class)
+    if props then for k, v in pairs(props) do o[k] = v end end
+    if parent then o.Parent = parent end
+    return o
+end
+
+local function tween(inst, t, props, style, dir)
+    local tw = TweenService:Create(inst, TweenInfo.new(t, style or Enum.EasingStyle.Quint, dir or Enum.EasingDirection.Out), props)
+    tw:Play()
+    return tw
+end
+
+local function bind(inst, map)
+    for p, k in pairs(map) do inst[p] = Theme[k] end
+    Bound[#Bound + 1] = { inst, map }
+end
+
+local function corner(inst, r) return new("UICorner", { CornerRadius = UDim.new(0, r) }, inst) end
+
+local function stroke(inst, key)
+    local s = new("UIStroke", { Thickness = CFG.Stroke, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Transparency = 0.1 }, inst)
+    bind(s, { Color = key or "stroke" })
+    return s
+end
+
+local function hlist(parent, pad)
+    return new("UIListLayout", {
+        FillDirection = Enum.FillDirection.Horizontal, HorizontalAlignment = Enum.HorizontalAlignment.Center,
+        VerticalAlignment = Enum.VerticalAlignment.Center, Padding = UDim.new(0, pad or 8), SortOrder = Enum.SortOrder.LayoutOrder,
+    }, parent)
+end
+
+local function label(parent, text, size, key, props)
+    local l = new("TextLabel", {
+        BackgroundTransparency = 1, Text = text, TextSize = size, Font = Enum.Font.GothamMedium, BorderSizePixel = 0,
+        TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center,
+        Size = UDim2.new(1, 0, 0, size + 4),
+    }, parent)
+    bind(l, { TextColor3 = key or "text" })
+    if props then for k, v in pairs(props) do l[k] = v end end
+    return l
+end
+
+-- Ícones vetoriais desenhados com Frames (sempre aparecem, sem depender de HTTP)
+local icon
+do
+local GLYPHS = {
+    close = function(a) a.bar(.5, .5, .9, .11, 45); a.bar(.5, .5, .9, .11, -45) end,
+    minimize = function(a) a.bar(.5, .5, .72, .11, 0) end,
+    add = function(a) a.bar(.5, .5, .8, .11, 0); a.bar(.5, .5, .8, .11, 90) end,
+    stop = function(a) a.box(.5, .5, .56, .56, .12) end,
+    play = function(a)
+        for k = 0, 8 do
+            local h = 0.66 * (1 - (k + 0.5) / 9)
+            a.box(0.27 + 0.075 * k, .5, .085, h, 0)
+        end
+    end,
+    home = function(a)
+        a.bar(.31, .33, .54, .11, -42); a.bar(.69, .33, .54, .11, 42)
+        a.bar(.22, .66, .36, .1, 90); a.bar(.78, .66, .36, .1, 90); a.bar(.5, .85, .56, .1, 0)
+        a.box(.5, .72, .15, .26, 0)
+    end,
+    settings = function(a)
+        a.bar(.5, .25, .8, .08, 0); a.bar(.5, .5, .8, .08, 0); a.bar(.5, .75, .8, .08, 0)
+        a.dot(.32, .25, .24); a.dot(.68, .5, .24); a.dot(.42, .75, .24)
+    end,
+    delete = function(a)
+        a.bar(.5, .24, .72, .09, 0); a.box(.5, .15, .24, .09, 0)
+        a.bar(.3, .58, .48, .09, 90); a.bar(.7, .58, .48, .09, 90); a.bar(.5, .83, .48, .09, 0)
+        a.bar(.5, .58, .34, .07, 90)
+    end,
+    done = function(a) a.bar(.29, .63, .32, .12, 45); a.bar(.62, .52, .64, .12, -44) end,
+    save = function(a)
+        a.boxring(.5, .5, .78, .78, .12)
+        a.box(.5, .73, .44, .22, 0); a.box(.4, .27, .3, .2, 0)
+    end,
+    palette = function(a)
+        a.ring(.5, .5, .8)
+        a.dot(.35, .42, .14); a.dot(.6, .34, .14); a.dot(.7, .58, .14); a.dot(.45, .68, .14)
+    end,
+    size = function(a)
+        a.boxring(.5, .5, .84, .62, .08)
+        a.bar(.5, .5, .42, .08, -40); a.dot(.3, .64, .12); a.dot(.7, .36, .12)
+    end,
+    run = function(a)
+        a.dot(.62, .17, .2)
+        a.bar(.52, .47, .32, .11, 113)
+        a.bar(.7, .42, .27, .09, 18); a.bar(.44, .37, .25, .09, 14)
+        a.bar(.59, .68, .29, .1, 25); a.bar(.68, .83, .2, .1, 114)
+        a.bar(.38, .71, .24, .1, 131); a.bar(.22, .79, .16, .1, -7)
+    end,
+    danger = function(a)
+        a.bar(.3, .48, .82, .09, 119); a.bar(.7, .48, .82, .09, 61); a.bar(.5, .85, .8, .09, 0)
+        a.bar(.5, .5, .28, .09, 90); a.dot(.5, .7, .1)
+    end,
+    ceiling = function(a)
+        a.bar(.5, .15, .86, .1, 0); a.bar(.5, .55, .5, .09, 90)
+        a.bar(.4, .72, .3, .09, 48); a.bar(.6, .72, .3, .09, -48)
+    end,
+    wall = function(a)
+        a.boxring(.5, .5, .86, .72, .05)
+        a.bar(.5, .5, .86, .07, 0); a.bar(.5, .31, .2, .07, 90)
+        a.bar(.3, .69, .2, .07, 90); a.bar(.7, .69, .2, .07, 90)
+    end,
+    edit = function(a)
+        a.bar(.5, .5, .78, .2, -45); a.bar(.28, .86, .34, .07, 0)
+    end,
+    back = function(a)
+        a.bar(.55, .5, .7, .1, 0); a.bar(.35, .35, .42, .1, -45); a.bar(.35, .65, .42, .1, 45)
+    end,
+    sun = function(a)
+        a.dot(.5, .5, .38)
+        for k = 0, 7 do
+            local ang = math.rad(k * 45)
+            a.bar(.5 + .4 * math.cos(ang), .5 + .4 * math.sin(ang), .16, .08, k * 45)
+        end
+    end,
+    moon = function(a) a.ring(.5, .5, .82); a.halfdisc(.5, .5, .82) end,
+    touch = function(a) a.ring(.5, .5, .84); a.ring(.5, .5, .46); a.dot(.5, .5, .16) end,
+}
+
+local function buildGlyph(key, img, size)
+    local def = GLYPHS[key]
+    if not def then return nil end
+    local holder = new("Frame", { Name = "Glyph", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), BorderSizePixel = 0 }, img)
+    local parts = {}
+    local th = math.max(1, size * 0.085)
+    local function reg(obj, kind) parts[#parts + 1] = { obj = obj, kind = kind } end
+    local a = {}
+    local function frame(cx, cy, w, h, rot)
+        return new("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(cx, cy), Size = UDim2.fromScale(w, h),
+            Rotation = rot or 0, BorderSizePixel = 0,
+        }, holder)
+    end
+    function a.bar(cx, cy, len, thick, rot)
+        local f = frame(cx, cy, len, thick, rot)
+        new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, f)
+        reg(f, "fill")
+    end
+    function a.box(cx, cy, w, h, r)
+        local f = frame(cx, cy, w, h, 0)
+        if r and r > 0 then new("UICorner", { CornerRadius = UDim.new(r, 0) }, f) end
+        reg(f, "fill")
+    end
+    function a.dot(cx, cy, d)
+        local f = frame(cx, cy, d, d, 0)
+        new("UICorner", { CornerRadius = UDim.new(1, 0) }, f)
+        reg(f, "fill")
+    end
+    function a.ring(cx, cy, d)
+        local f = frame(cx, cy, d, d, 0)
+        f.BackgroundTransparency = 1
+        new("UICorner", { CornerRadius = UDim.new(1, 0) }, f)
+        reg(new("UIStroke", { Thickness = th, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, f), "stroke")
+    end
+    function a.boxring(cx, cy, w, h, r)
+        local f = frame(cx, cy, w, h, 0)
+        f.BackgroundTransparency = 1
+        new("UICorner", { CornerRadius = UDim.new(r or 0, 0) }, f)
+        reg(new("UIStroke", { Thickness = th, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, f), "stroke")
+    end
+    function a.halfdisc(cx, cy, d)
+        local cg = new("CanvasGroup", {
+            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(cx, cy), Size = UDim2.fromScale(d, d),
+            BackgroundTransparency = 1, BorderSizePixel = 0,
+        }, holder)
+        new("UICorner", { CornerRadius = UDim.new(1, 0) }, cg)
+        local half = new("Frame", { Size = UDim2.fromScale(0.5, 1), BorderSizePixel = 0 }, cg)
+        reg(half, "fill")
+    end
+    def(a)
+    local function sync()
+        local c, t = img.ImageColor3, img.ImageTransparency
+        for _, p in ipairs(parts) do
+            if p.kind == "fill" then
+                p.obj.BackgroundColor3 = c
+                p.obj.BackgroundTransparency = t
+            else
+                p.obj.Color = c
+                p.obj.Transparency = t
+            end
+        end
+    end
+    sync()
+    img:GetPropertyChangedSignal("ImageColor3"):Connect(sync)
+    img:GetPropertyChangedSignal("ImageTransparency"):Connect(sync)
+    return holder
+end
+
+function icon(parent, key, size, colorKey, props)
+    local img = new("ImageLabel", {
+        BackgroundTransparency = 1, Size = UDim2.fromOffset(size, size), ImageTransparency = 0, BorderSizePixel = 0,
+        ScaleType = Enum.ScaleType.Fit,
+    }, parent)
+    if typeof(colorKey) == "Color3" then img.ImageColor3 = colorKey
+    elseif colorKey ~= false then bind(img, { ImageColor3 = colorKey or "text" }) end
+    if props then for k, v in pairs(props) do img[k] = v end end
+    local glyph = buildGlyph(key, img, size)
+    -- tenta trocar pelo PNG do Material Icons; se não carregar, o vetor continua visível
+    loadIcon(key, function(asset)
+        if not asset then return end
+        task.spawn(function()
+            if not img.Parent then return end
+            img.Image = asset
+            local t0 = os.clock()
+            while img.Parent and not img.IsLoaded and os.clock() - t0 < 4 do task.wait(0.1) end
+            if not img.Parent then return end
+            if img.IsLoaded then
+                if glyph then glyph.Visible = false end
+            else
+                img.Image = ""
+            end
+        end)
+    end)
+    return img
+end
+
+end
+
+local function button(parent, o)
+    local variant = o.variant or "elem"
+    local fillKey = (variant == "accent" and "accent") or (variant == "danger" and "danger") or "elem"
+    local contentKey = (variant == "accent" and "onAccent") or (variant == "danger" and "onDanger") or "text"
+    local b = new("TextButton", {
+        Text = "", AutoButtonColor = false, BorderSizePixel = 0, Size = o.size or UDim2.fromOffset(120, 44),
+        Position = o.pos or UDim2.new(), AnchorPoint = o.anchor or Vector2.zero, ZIndex = o.z or 1,
+    }, parent)
+    bind(b, { BackgroundColor3 = fillKey })
+    corner(b, o.radius or 12)
+    if variant == "elem" then stroke(b) end
+    local sc = new("UIScale", { Scale = 1 }, b)
+    local row = new("Frame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), BorderSizePixel = 0 }, b)
+    hlist(row, 8)
+    local api = { Instance = b }
+    if o.icon then api.Icon = icon(row, o.icon, o.iconSize or 22, o.iconColor or contentKey) end
+    if o.text then
+        api.Text = new("TextLabel", {
+            BackgroundTransparency = 1, Text = o.text, TextSize = o.textSize or 20, Font = Enum.Font.GothamMedium,
+            AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.fromOffset(0, 24), BorderSizePixel = 0, LayoutOrder = 2,
+        }, row)
+        bind(api.Text, { TextColor3 = contentKey })
+    end
+    local enabled = true
+    local function hoverColor()
+        if variant == "elem" then return Theme.hover end
+        return Theme[fillKey]:Lerp(Color3.new(1, 1, 1), 0.14)
+    end
+    b.MouseEnter:Connect(function() if enabled then tween(b, 0.15, { BackgroundColor3 = hoverColor() }) end end)
+    b.MouseLeave:Connect(function()
+        tween(b, 0.2, { BackgroundColor3 = Theme[fillKey] })
+        tween(sc, 0.15, { Scale = 1 })
+    end)
+    b.MouseButton1Down:Connect(function() if enabled then tween(sc, 0.1, { Scale = 0.95 }) end end)
+    b.MouseButton1Up:Connect(function() tween(sc, 0.2, { Scale = 1 }, Enum.EasingStyle.Back) end)
+    b.Activated:Connect(function() if enabled and o.onClick then task.spawn(o.onClick) end end)
+    function api.SetEnabled(v)
+        enabled = v
+        tween(b, 0.2, { BackgroundTransparency = v and 0 or 0.65 })
+        if api.Icon then api.Icon:SetAttribute("A", v and 0 or 0.55); tween(api.Icon, 0.2, { ImageTransparency = v and 0 or 0.55 }) end
+        if api.Text then tween(api.Text, 0.2, { TextTransparency = v and 0 or 0.55 }) end
+    end
+    function api.SetText(t) if api.Text then api.Text.Text = t end end
+    return api
+end
+
+------------------------------------------------------------------------------------------
+-- GUI BASE
+------------------------------------------------------------------------------------------
+local function guiHost()
+    if has(gethui) then
+        local ok, h = pcall(gethui)
+        if ok and h then return h end
+    end
+    local ok = pcall(function() return CoreGui.Name end)
+    if ok then return CoreGui end
+    return LocalPlayer:WaitForChild("PlayerGui")
+end
+local Host = guiHost()
+local Gui = new("ScreenGui", {
+    Name = "SolaraHub", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 999,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+}, Host)
+local EspFolder = new("Folder", { Name = "SolaraHubESP" }, Host)
+
+local function vp()
+    local s = Gui.AbsoluteSize
+    if s.X < 10 then s = Workspace.CurrentCamera.ViewportSize end
+    return s
+end
+
+local BW, BH = CFG.BaseW, CFG.BaseH
+local Main = new("Frame", {
+    Name = "Main", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(BW, BH),
+    Position = UDim2.fromScale(Config.px, Config.py), Active = true, ClipsDescendants = true, BorderSizePixel = 0,
+}, Gui)
+bind(Main, { BackgroundColor3 = "bg" })
+corner(Main, 18)
+stroke(Main)
+local MainScale = new("UIScale", { Scale = 0 }, Main)
+
+local Bubble = new("TextButton", {
+    Name = "Bubble", Text = "", AutoButtonColor = false, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(54, 54),
+    Position = UDim2.fromScale(Config.px, Config.py), Visible = false, BorderSizePixel = 0,
+}, Gui)
+bind(Bubble, { BackgroundColor3 = "accent" })
+corner(Bubble, 27)
+stroke(Bubble)
+local BubbleScale = new("UIScale", { Scale = 0 }, Bubble)
+icon(Bubble, "sun", 30, "onAccent", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5) })
+
+local function applyPos()
+    local p = UDim2.fromScale(Config.px, Config.py)
+    Main.Position = p
+    Bubble.Position = p
+end
+
+-- mantém o menu (ou a bolinha) SEMPRE inteiro dentro da tela
+local function halfExtents()
+    if Bubble.Visible and not Main.Visible then return 27, 27 end
+    return BW * Config.scale / 2, BH * Config.scale / 2
+end
+local function clampPos()
+    local v = vp()
+    local hw, hh = halfExtents()
+    local cx, cy = Config.px * v.X, Config.py * v.Y
+    if hw * 2 + 8 >= v.X then cx = v.X / 2 else cx = math.clamp(cx, hw + 4, v.X - hw - 4) end
+    if hh * 2 + 8 >= v.Y then cy = v.Y / 2 else cy = math.clamp(cy, hh + 4, v.Y - hh - 4) end
+    Config.px, Config.py = cx / v.X, cy / v.Y
+    applyPos()
+end
+
+local function drag(handle, onClick, blocked)
+    local active, moved, startIn, startCenter = false, false, Vector2.zero, Vector2.zero
+    on(handle.InputBegan, function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            if blocked and blocked(i) then return end
+            active, moved = true, false
+            startIn = Vector2.new(i.Position.X, i.Position.Y)
+            local v = vp()
+            startCenter = Vector2.new(Config.px * v.X, Config.py * v.Y)
+            local con
+            con = i.Changed:Connect(function()
+                if i.UserInputState == Enum.UserInputState.End then
+                    con:Disconnect()
+                    if active then
+                        active = false
+                        saveConfig()
+                        if not moved and onClick then onClick() end
+                    end
+                end
+            end)
+        end
+    end)
+    on(UserInputService.InputChanged, function(i)
+        if active and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+            local d = Vector2.new(i.Position.X, i.Position.Y) - startIn
+            if d.Magnitude > 6 then moved = true end
+            if moved then
+                local v = vp()
+                local c = startCenter + d
+                Config.px, Config.py = c.X / v.X, c.Y / v.Y
+                clampPos()
+            end
+        end
+    end)
+end
+
+-- Barra superior
+local TopBar = new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 48), BorderSizePixel = 0 }, Main)
+icon(TopBar, "sun", 26, "accent", { Position = UDim2.fromOffset(16, 11) })
+label(TopBar, CFG.Name, 22, "text", { Position = UDim2.fromOffset(52, 10), Size = UDim2.fromOffset(260, 28), Font = Enum.Font.GothamBold })
+local NoDrag = {}
+drag(Main, nil, function(i)
+    for _, g in ipairs(NoDrag) do
+        if g.Parent and g.Parent.Visible then
+            local p, sz = g.AbsolutePosition, g.AbsoluteSize
+            if i.Position.X >= p.X and i.Position.X <= p.X + sz.X and i.Position.Y >= p.Y and i.Position.Y <= p.Y + sz.Y then
+                return true
+            end
+        end
+    end
+    return false
+end)
+
+local minimized = false
+local function setMinimized(v)
+    if v == minimized then return end
+    minimized = v
+    if v then
+        tween(MainScale, 0.28, { Scale = 0 }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
+        task.delay(0.28, function() if minimized then Main.Visible = false end end)
+        Bubble.Visible = true
+        BubbleScale.Scale = 0
+        tween(BubbleScale, 0.4, { Scale = 1 }, Enum.EasingStyle.Back)
+    else
+        Main.Visible = true
+        clampPos()
+        tween(MainScale, 0.45, { Scale = Config.scale }, Enum.EasingStyle.Back)
+        tween(BubbleScale, 0.2, { Scale = 0 }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+        task.delay(0.2, function() if not minimized then Bubble.Visible = false end end)
+    end
+end
+drag(Bubble, function() setMinimized(false) end)
+
+button(TopBar, {
+    icon = "close", iconSize = 18, size = UDim2.fromOffset(32, 32), radius = 16,
+    pos = UDim2.new(1, -14, 0, 8), anchor = Vector2.new(1, 0), onClick = function() Hub.Destroy(true) end,
+})
+button(TopBar, {
+    icon = "minimize", iconSize = 18, size = UDim2.fromOffset(32, 32), radius = 16,
+    pos = UDim2.new(1, -54, 0, 8), anchor = Vector2.new(1, 0), onClick = function() setMinimized(true) end,
+})
+
+-- Conteúdo + páginas
+local Content = new("Frame", {
+    BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 100), Size = UDim2.fromOffset(BW - 24, BH - 112),
+    ClipsDescendants = true, BorderSizePixel = 0,
+}, Main)
+
+local Pages, currentPage = {}, nil
+local function makePage(name)
+    local p = new("CanvasGroup", {
+        Name = name, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), GroupTransparency = 1,
+        Visible = false, BorderSizePixel = 0,
+    }, Content)
+    Pages[name] = p
+    return p
+end
+
+local function navigate(name, dir)
+    if currentPage == name then return end
+    dir = dir or 1
+    local old, nw = Pages[currentPage], Pages[name]
+    currentPage = name
+    nw.Position = UDim2.fromScale(0.12 * dir, 0)
+    nw.GroupTransparency = 1
+    nw.Visible = true
+    tween(nw, 0.4, { Position = UDim2.fromScale(0, 0), GroupTransparency = 0 })
+    if old then
+        tween(old, 0.22, { Position = UDim2.fromScale(-0.12 * dir, 0), GroupTransparency = 1 }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+        task.delay(0.24, function() if currentPage ~= old.Name then old.Visible = false end end)
+    end
+end
+
+-- Abas
+local TabBar = new("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 52), Size = UDim2.fromOffset(BW - 24, 40), BorderSizePixel = 0 }, Main)
+local Pill = new("Frame", { Size = UDim2.fromOffset(140, 36), Position = UDim2.fromOffset(0, 2), BorderSizePixel = 0 }, TabBar)
+bind(Pill, { BackgroundColor3 = "elem" })
+corner(Pill, 18)
+stroke(Pill, "accent")
+
+local Tabs, activeTab = {}, 1
+local function refreshTabs()
+    for idx, t in ipairs(Tabs) do
+        local c = (idx == activeTab) and Theme.accent or Theme.sub
+        tween(t.ic, 0.25, { ImageColor3 = c })
+        tween(t.tx, 0.25, { TextColor3 = c })
+    end
+end
+ThemeHooks[#ThemeHooks + 1] = refreshTabs
+
+local function selectTab(idx)
+    local dir = (idx >= activeTab) and 1 or -1
+    activeTab = idx
+    tween(Pill, 0.4, { Position = UDim2.fromOffset((idx - 1) * 148, 2) }, Enum.EasingStyle.Back)
+    refreshTabs()
+    navigate(Tabs[idx].page, dir)
+end
+
+local function addTab(idx, pageName, iconKey, text)
+    local b = new("TextButton", {
+        Text = "", BackgroundTransparency = 1, Size = UDim2.fromOffset(140, 36), Position = UDim2.fromOffset((idx - 1) * 148, 2),
+        ZIndex = 2, BorderSizePixel = 0,
+    }, TabBar)
+    local row = new("Frame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), BorderSizePixel = 0 }, b)
+    hlist(row, 8)
+    local ic = icon(row, iconKey, 20, false)
+    ic.ImageColor3 = Theme.sub
+    local tx = new("TextLabel", {
+        BackgroundTransparency = 1, Text = text, TextSize = 19, Font = Enum.Font.GothamMedium, TextColor3 = Theme.sub,
+        AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.fromOffset(0, 24), LayoutOrder = 2, BorderSizePixel = 0,
+    }, row)
+    on(b.Activated, function() selectTab(idx) end)
+    Tabs[idx] = { page = pageName, ic = ic, tx = tx }
+end
+
+------------------------------------------------------------------------------------------
+-- TOAST / MODAL
+------------------------------------------------------------------------------------------
+local toastObj
+local function toast(text)
+    if toastObj then toastObj:Destroy() end
+    local t = new("CanvasGroup", {
+        AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, 24), Size = UDim2.fromOffset(10, 38),
+        AutomaticSize = Enum.AutomaticSize.X, GroupTransparency = 1, ZIndex = 100, BorderSizePixel = 0,
+    }, Main)
+    bind(t, { BackgroundColor3 = "panel" })
+    corner(t, 19)
+    stroke(t, "accent")
+    new("UIPadding", { PaddingLeft = UDim.new(0, 18), PaddingRight = UDim.new(0, 18) }, t)
+    local l = new("TextLabel", {
+        BackgroundTransparency = 1, Text = text, TextSize = 17, Font = Enum.Font.GothamMedium,
+        AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.fromOffset(0, 38), BorderSizePixel = 0,
+    }, t)
+    bind(l, { TextColor3 = "text" })
+    toastObj = t
+    tween(t, 0.35, { Position = UDim2.new(0.5, 0, 1, -14), GroupTransparency = 0 }, Enum.EasingStyle.Back)
+    task.delay(2.4, function()
+        if t.Parent then
+            tween(t, 0.25, { Position = UDim2.new(0.5, 0, 1, 24), GroupTransparency = 1 }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+            task.delay(0.3, function() if t.Parent then t:Destroy() end end)
+        end
+    end)
+end
+
+local function modal(o)
+    local overlay = new("TextButton", {
+        Text = "", AutoButtonColor = false, BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 1,
+        Size = UDim2.fromScale(1, 1), ZIndex = 50, BorderSizePixel = 0,
+    }, Main)
+    local h = o.input and 214 or 164
+    local card = new("CanvasGroup", {
+        AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(390, h),
+        GroupTransparency = 1, BorderSizePixel = 0,
+    }, overlay)
+    bind(card, { BackgroundColor3 = "panel" })
+    corner(card, 16)
+    stroke(card)
+    local cs = new("UIScale", { Scale = 0.88 }, card)
+    label(card, o.title, 22, "text", { Position = UDim2.fromOffset(18, 16), Size = UDim2.new(1, -36, 0, 28), Font = Enum.Font.GothamBold })
+    label(card, o.text or "", 17, "sub", { Position = UDim2.fromOffset(18, 48), Size = UDim2.new(1, -36, 0, 40), TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top })
+    local tb
+    if o.input then
+        tb = new("TextBox", {
+            Position = UDim2.fromOffset(18, 94), Size = UDim2.new(1, -36, 0, 42), Text = "", PlaceholderText = o.input,
+            ClearTextOnFocus = false, Font = Enum.Font.GothamMedium, TextSize = 19, BorderSizePixel = 0,
+            TextXAlignment = Enum.TextXAlignment.Left,
+        }, card)
+        bind(tb, { BackgroundColor3 = "elem", TextColor3 = "text", PlaceholderColor3 = "sub" })
+        corner(tb, 10)
+        stroke(tb)
+        new("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, tb)
+        on(tb:GetPropertyChangedSignal("Text"), function()
+            if #tb.Text > 24 then tb.Text = tb.Text:sub(1, 24) end
+        end)
+    end
+    local closed = false
+    local function close()
+        if closed then return end
+        closed = true
+        tween(card, 0.2, { GroupTransparency = 1 }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+        tween(cs, 0.2, { Scale = 0.92 }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+        tween(overlay, 0.2, { BackgroundTransparency = 1 })
+        task.delay(0.22, function() if overlay.Parent then overlay:Destroy() end end)
+    end
+    local by = h - 62
+    local function ok()
+        local keep
+        if o.onOk then keep = o.onOk(tb and tb.Text or nil) end
+        if keep ~= false then close() end
+    end
+    if o.cancel then
+        button(card, { text = o.cancel, size = UDim2.fromOffset(172, 44), pos = UDim2.fromOffset(18, by), onClick = close })
+        button(card, { text = o.ok or "OK", variant = o.okVariant or "accent", size = UDim2.fromOffset(172, 44), pos = UDim2.fromOffset(200, by), onClick = ok })
+    else
+        button(card, { text = o.ok or "OK", variant = o.okVariant or "accent", size = UDim2.new(1, -36, 0, 44), pos = UDim2.fromOffset(18, by), onClick = ok })
+    end
+    tween(overlay, 0.25, { BackgroundTransparency = 0.45 })
+    tween(card, 0.3, { GroupTransparency = 0 })
+    tween(cs, 0.4, { Scale = 1 }, Enum.EasingStyle.Back)
+    if tb then task.delay(0.35, function() if tb.Parent then tb:CaptureFocus() end end) end
+end
+
+------------------------------------------------------------------------------------------
+-- TEMA (aplicação)
+------------------------------------------------------------------------------------------
+local function setTheme(name)
+    if not Themes[name] then return end
+    Theme = Themes[name]
+    Config.theme = name
+    for i = #Bound, 1, -1 do
+        local b = Bound[i]
+        if not b[1]:IsDescendantOf(Gui) then
+            table.remove(Bound, i)
+        else
+            for prop, key in pairs(b[2]) do
+                TweenService:Create(b[1], TweenInfo.new(0.3), { [prop] = Theme[key] }):Play()
+            end
+        end
+    end
+    for _, h in ipairs(ThemeHooks) do pcall(h) end
+    saveConfig()
+end
+
+------------------------------------------------------------------------------------------
+-- DADOS DOS PARKOURS
+------------------------------------------------------------------------------------------
+local CATS = {
+    { id = "Danger",  label = "Perigoso", icon = "danger",  color = Color3.fromRGB(255, 82, 82) },
+    { id = "Ceiling", label = "Teto",     icon = "ceiling", color = Color3.fromRGB(90, 170, 255) },
+    { id = "Wall",    label = "Parede",   icon = "wall",    color = Color3.fromRGB(255, 160, 60) },
+    { id = "Parkour", label = "Parkour",  icon = "run",     color = Color3.fromRGB(80, 220, 130) },
+}
+local CATBY = {}
+for _, c in ipairs(CATS) do CATBY[c.id] = c end
+
+local Parkours = {}
+local function parkourPath(n) return P_DIR .. "/" .. n .. ".json" end
+local function saveParkour(d) return FS.write(parkourPath(d.file), d) end
+local function sanitize(s)
+    s = tostring(s or "")
+    s = (s:gsub("[^%w _%-]", ""))
+    s = (s:gsub("^%s+", ""))
+    s = (s:gsub("%s+$", ""))
+    return s:sub(1, 24)
+end
+local function loadParkours()
+    Parkours = {}
+    for _, n in ipairs(FS.listParkours()) do
+        local d = FS.read(parkourPath(n))
+        if type(d) == "table" then
+            d.file = n
+            d.name = d.name or n
+            d.parts = d.parts or {}
+            Parkours[n] = d
+        end
+    end
+end
+local function countCats(d)
+    local c = { Danger = 0, Ceiling = 0, Wall = 0, Parkour = 0 }
+    for _, e in ipairs(d.parts) do c[e.cat] = (c[e.cat] or 0) + 1 end
+    return c
+end
+
+local function resolveParts(data)
+    local idx = {}
+    for _, d in ipairs(Workspace:GetDescendants()) do
+        if d:IsA("BasePart") then
+            local t = idx[d.Name]
+            if not t then t = {}; idx[d.Name] = t end
+            t[#t + 1] = d
+        end
+    end
+    local res = { parkour = {}, danger = {}, wall = {}, ceiling = {}, missing = 0, byEntry = {} }
+    local pk = {}
+    for _, e in ipairs(data.parts) do
+        local found
+        local c = idx[e.n]
+        if c and e.cf then
+            local pos, best = Vector3.new(e.cf[1], e.cf[2], e.cf[3]), 4
+            for _, p in ipairs(c) do
+                local dd = (p.Position - pos).Magnitude
+                if dd < best then best = dd; found = p end
+            end
+        end
+        if found then
+            res.byEntry[e] = found
+            if e.cat == "Parkour" then pk[#pk + 1] = { part = found, order = e.order or 0 }
+            elseif e.cat == "Danger" then res.danger[#res.danger + 1] = found
+            elseif e.cat == "Wall" then res.wall[#res.wall + 1] = found
+            elseif e.cat == "Ceiling" then res.ceiling[#res.ceiling + 1] = found end
+        else
+            res.missing += 1
+        end
+    end
+    table.sort(pk, function(a, b) return a.order < b.order end)
+    for _, x in ipairs(pk) do res.parkour[#res.parkour + 1] = x.part end
+    return res
+end
+
+------------------------------------------------------------------------------------------
+-- PÁGINA: MAIN (lista)
+------------------------------------------------------------------------------------------
+local PgMain = makePage("Main")
+local refreshList, openEditor, startRun, stopRun
+
+label(PgMain, "Parkours", 24, "text", { Position = UDim2.fromOffset(4, 8), Size = UDim2.fromOffset(240, 28), Font = Enum.Font.GothamBold })
+
+local List = new("ScrollingFrame", {
+    BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 58), Size = UDim2.new(1, 0, 1, -58),
+    CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 2,
+    ScrollingDirection = Enum.ScrollingDirection.Y,
+}, PgMain)
+bind(List, { ScrollBarImageColor3 = "sub" })
+NoDrag[#NoDrag + 1] = List
+new("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, List)
+local Empty = label(PgMain, "Nenhum parkour criado ainda.", 18, "sub", {
+    Position = UDim2.fromOffset(0, 120), Size = UDim2.new(1, 0, 0, 24), TextXAlignment = Enum.TextXAlignment.Center,
+})
+
+local function deleteParkour(n)
+    local d = Parkours[n]
+    if d then FS.delete(parkourPath(d.file)) end
+    Parkours[n] = nil
+    refreshList()
+end
+local function confirmDelete(n, after)
+    modal({
+        title = "Excluir Parkour", text = "Excluir \"" .. n .. "\" permanentemente?", ok = "Excluir", okVariant = "danger", cancel = "Cancelar",
+        onOk = function() deleteParkour(n); if after then after() end end,
+    })
+end
+
+refreshList = function()
+    for _, c in ipairs(List:GetChildren()) do if c:IsA("CanvasGroup") then c:Destroy() end end
+    local names = {}
+    for n in pairs(Parkours) do names[#names + 1] = n end
+    table.sort(names)
+    Empty.Visible = #names == 0
+    for idx, n in ipairs(names) do
+        local d = Parkours[n]
+        local cnt = countCats(d)
+        local card = new("CanvasGroup", { Size = UDim2.new(1, -8, 0, 62), LayoutOrder = idx, GroupTransparency = 1, BorderSizePixel = 0 }, List)
+        bind(card, { BackgroundColor3 = "elem" })
+        corner(card, 14)
+        stroke(card)
+        label(card, d.name, 20, "text", { Position = UDim2.fromOffset(16, 9), Size = UDim2.new(1, -170, 0, 22), Font = Enum.Font.GothamBold, TextTruncate = Enum.TextTruncate.AtEnd })
+        label(card, ("Parkour %d  •  Perigoso %d  •  Teto %d  •  Parede %d%s"):format(cnt.Parkour, cnt.Danger, cnt.Ceiling, cnt.Wall, d.plan and "  •  Trajetória salva" or ""),
+            14, "sub", { Position = UDim2.fromOffset(16, 34), Size = UDim2.new(1, -170, 0, 18), TextTruncate = Enum.TextTruncate.AtEnd })
+        local function ib(k, ic, variant, onClick)
+            button(card, {
+                icon = ic, iconSize = 20, variant = variant, radius = 19, size = UDim2.fromOffset(38, 38),
+                pos = UDim2.new(1, -12 - (k - 1) * 46, 0.5, 0), anchor = Vector2.new(1, 0.5), onClick = onClick,
+            })
+        end
+        ib(1, "delete", "elem", function() confirmDelete(n) end)
+        ib(2, "edit", "elem", function() openEditor(n) end)
+        ib(3, "play", "accent", function() startRun(n) end)
+        task.delay((idx - 1) * 0.05, function() if card.Parent then tween(card, 0.35, { GroupTransparency = 0 }) end end)
+    end
+end
+
+local function createFlow()
+    modal({
+        title = "Novo Parkour", text = "Digite um nome para o parkour. Ele será salvo automaticamente.",
+        input = "Nome do parkour", ok = "Salvar", cancel = "Cancelar",
+        onOk = function(txt)
+            local n = sanitize(txt)
+            if n == "" then toast("Nome inválido"); return false end
+            if Parkours[n] then toast("Já existe um parkour com esse nome"); return false end
+            local d = { name = n, file = n, parts = {}, created = os.time() }
+            Parkours[n] = d
+            saveParkour(d)
+            refreshList()
+            task.delay(0.35, function()
+                modal({
+                    title = "Parkour salvo", text = "Deseja começar a fazer o Parkour agora?", ok = "Começar", cancel = "Depois",
+                    onOk = function() openEditor(n) end,
+                })
+            end)
+        end,
+    })
+end
+
+button(PgMain, {
+    text = "Create Parkour", icon = "add", variant = "accent", size = UDim2.fromOffset(230, 44),
+    pos = UDim2.new(1, 0, 0, 0), anchor = Vector2.new(1, 0), onClick = createFlow,
+})
+
+------------------------------------------------------------------------------------------
+-- PÁGINA: SETTINGS
+------------------------------------------------------------------------------------------
+local PgSet = makePage("Settings")
+
+local refreshSeg, drawSlider
+do
+-- Tema
+local c1 = new("Frame", { Size = UDim2.new(1, 0, 0, 76), BorderSizePixel = 0 }, PgSet)
+bind(c1, { BackgroundColor3 = "elem" })
+corner(c1, 14)
+stroke(c1)
+icon(c1, "palette", 24, "accent", { Position = UDim2.fromOffset(16, 26) })
+label(c1, "Tema do menu", 20, "text", { Position = UDim2.fromOffset(52, 14), Size = UDim2.fromOffset(240, 24), Font = Enum.Font.GothamBold })
+label(c1, "Alterne entre Light e Dark", 15, "sub", { Position = UDim2.fromOffset(52, 40), Size = UDim2.fromOffset(240, 18) })
+
+local Seg = new("Frame", { Size = UDim2.fromOffset(240, 40), Position = UDim2.new(1, -16, 0.5, 0), AnchorPoint = Vector2.new(1, 0.5), BorderSizePixel = 0 }, c1)
+bind(Seg, { BackgroundColor3 = "bg" })
+corner(Seg, 20)
+stroke(Seg)
+local SegPill = new("Frame", { Size = UDim2.new(0.5, -4, 1, -4), Position = UDim2.new(0, 2, 0, 2), BorderSizePixel = 0 }, Seg)
+bind(SegPill, { BackgroundColor3 = "accent" })
+corner(SegPill, 18)
+local SegItems = {}
+local function segItem(idx, text, iconKey, themeName)
+    local b = new("TextButton", { Text = "", BackgroundTransparency = 1, Size = UDim2.fromScale(0.5, 1), Position = UDim2.fromScale((idx - 1) * 0.5, 0), ZIndex = 2, BorderSizePixel = 0 }, Seg)
+    local row = new("Frame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), BorderSizePixel = 0 }, b)
+    hlist(row, 6)
+    local ic = icon(row, iconKey, 20, false)
+    local tx = new("TextLabel", { BackgroundTransparency = 1, Text = text, TextSize = 18, Font = Enum.Font.GothamMedium, AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.fromOffset(0, 24), LayoutOrder = 2, BorderSizePixel = 0 }, row)
+    on(b.Activated, function() setTheme(themeName) end)
+    SegItems[#SegItems + 1] = { ic = ic, tx = tx, name = themeName }
+end
+segItem(1, "Light", "sun", "Light")
+segItem(2, "Dark", "moon", "Dark")
+function refreshSeg()
+    tween(SegPill, 0.4, { Position = UDim2.new(Config.theme == "Light" and 0 or 0.5, 2, 0, 2) }, Enum.EasingStyle.Back)
+    for _, it in ipairs(SegItems) do
+        local c = (it.name == Config.theme) and Theme.onAccent or Theme.text
+        tween(it.ic, 0.25, { ImageColor3 = c })
+        tween(it.tx, 0.25, { TextColor3 = c })
+    end
+end
+ThemeHooks[#ThemeHooks + 1] = refreshSeg
+
+-- Tamanho
+local c2 = new("Frame", { Size = UDim2.new(1, 0, 0, 104), Position = UDim2.fromOffset(0, 88), BorderSizePixel = 0 }, PgSet)
+bind(c2, { BackgroundColor3 = "elem" })
+corner(c2, 14)
+stroke(c2)
+icon(c2, "size", 24, "accent", { Position = UDim2.fromOffset(16, 14) })
+label(c2, "Tamanho do menu", 20, "text", { Position = UDim2.fromOffset(52, 14), Size = UDim2.fromOffset(240, 24), Font = Enum.Font.GothamBold })
+local ValLabel = label(c2, "", 19, "accent", { Position = UDim2.new(1, -90, 0, 14), Size = UDim2.fromOffset(74, 24), TextXAlignment = Enum.TextXAlignment.Right, Font = Enum.Font.GothamBold })
+local Track = new("Frame", { Position = UDim2.fromOffset(20, 72), Size = UDim2.new(1, -40, 0, 4), BorderSizePixel = 0 }, c2)
+bind(Track, { BackgroundColor3 = "hover" })
+corner(Track, 2)
+local Fill = new("Frame", { Size = UDim2.fromScale(0, 1), BorderSizePixel = 0 }, Track)
+bind(Fill, { BackgroundColor3 = "accent" })
+corner(Fill, 2)
+local Knob = new("Frame", { Size = UDim2.fromOffset(20, 20), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5), BorderSizePixel = 0 }, Track)
+bind(Knob, { BackgroundColor3 = "accent" })
+corner(Knob, 10)
+stroke(Knob, "stroke")
+local KnobScale = new("UIScale", { Scale = 1 }, Knob)
+local Hit = new("TextButton", { Text = "", BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 56), Size = UDim2.new(1, -24, 0, 36), BorderSizePixel = 0 }, c2)
+
+function drawSlider(v, fast)
+    local a = (v - CFG.ScaleMin) / (CFG.ScaleMax - CFG.ScaleMin)
+    local t = fast and 0.06 or 0.3
+    tween(Fill, t, { Size = UDim2.fromScale(a, 1) })
+    tween(Knob, t, { Position = UDim2.fromScale(a, 0.5) })
+    ValLabel.Text = math.floor(v * 100 + 0.5) .. "%"
+end
+local function applyScale(v, fast)
+    v = math.clamp(v, CFG.ScaleMin, CFG.ScaleMax)
+    Config.scale = v
+    if not minimized then tween(MainScale, 0.12, { Scale = v }) end
+    clampPos()
+    drawSlider(v, fast)
+    saveConfig()
+end
+local sliding = false
+local function sliderFromX(x)
+    local a = math.clamp((x - Track.AbsolutePosition.X) / math.max(Track.AbsoluteSize.X, 1), 0, 1)
+    applyScale(math.floor((CFG.ScaleMin + a * (CFG.ScaleMax - CFG.ScaleMin)) * 100 + 0.5) / 100, true)
+end
+on(Hit.InputBegan, function(i)
+    if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+        sliding = true
+        tween(KnobScale, 0.15, { Scale = 1.25 }, Enum.EasingStyle.Back)
+        sliderFromX(i.Position.X)
+        local con
+        con = i.Changed:Connect(function()
+            if i.UserInputState == Enum.UserInputState.End then
+                con:Disconnect()
+                sliding = false
+                tween(KnobScale, 0.2, { Scale = 1 })
+            end
+        end)
+    end
+end)
+on(UserInputService.InputChanged, function(i)
+    if sliding and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+        sliderFromX(i.Position.X)
+    end
+end)
+label(PgSet, "Configurações e parkours ficam salvos em workspace/SolaraHub/", 14, "sub", { Position = UDim2.fromOffset(4, 204), Size = UDim2.new(1, -8, 0, 18) })
+end
+
+------------------------------------------------------------------------------------------
+-- PÁGINA: EDITOR
+------------------------------------------------------------------------------------------
+local PgEdit = makePage("Editor")
+local EdTitle = label(PgEdit, "", 24, "text", { Position = UDim2.fromOffset(4, 0), Size = UDim2.new(1, -8, 0, 28), Font = Enum.Font.GothamBold, TextTruncate = Enum.TextTruncate.AtEnd })
+label(PgEdit, "Toque em uma part do mapa e escolha a categoria. Sem categoria, a part é ignorada.", 15, "sub", { Position = UDim2.fromOffset(4, 30), Size = UDim2.new(1, -8, 0, 18), TextTruncate = Enum.TextTruncate.AtEnd })
+
+local SelFrame = new("Frame", { Position = UDim2.fromOffset(0, 58), Size = UDim2.new(1, 0, 0, 46), BorderSizePixel = 0 }, PgEdit)
+bind(SelFrame, { BackgroundColor3 = "elem" })
+corner(SelFrame, 12)
+stroke(SelFrame)
+icon(SelFrame, "touch", 22, "accent", { Position = UDim2.fromOffset(14, 12) })
+local SelText = label(SelFrame, "", 18, "text", { Position = UDim2.fromOffset(46, 10), Size = UDim2.new(1, -110, 0, 26), TextTruncate = Enum.TextTruncate.AtEnd })
+local RemoveBtn = button(SelFrame, {
+    icon = "delete", iconSize = 20, radius = 17, size = UDim2.fromOffset(34, 34),
+    pos = UDim2.new(1, -8, 0.5, 0), anchor = Vector2.new(1, 0.5), onClick = function() Hub.Editor.unmarkPending() end,
+})
+RemoveBtn.Instance.Visible = false
+
+local Chips = {}
+for i, c in ipairs(CATS) do
+    Chips[c.id] = button(PgEdit, {
+        text = c.label, icon = c.icon, iconColor = c.color, size = UDim2.fromOffset(148, 52),
+        pos = UDim2.fromOffset((i - 1) * 156, 114), onClick = function() Hub.Editor.assign(c.id) end,
+    })
+end
+local CountLabel = label(PgEdit, "", 16, "sub", { Position = UDim2.fromOffset(4, 176), Size = UDim2.new(1, -8, 0, 20) })
+
+local BtnDone = button(PgEdit, { text = "Pronto", icon = "done", variant = "accent", size = UDim2.fromOffset(300, 52), pos = UDim2.fromOffset(0, 250) })
+local BtnDelP = button(PgEdit, { text = "Excluir Parkour", icon = "delete", variant = "danger", size = UDim2.fromOffset(308, 52), pos = UDim2.fromOffset(308, 250) })
+
+------------------------------------------------------------------------------------------
+-- PÁGINA: EXECUÇÃO
+------------------------------------------------------------------------------------------
+local PgRun = makePage("Run")
+local RunTitle = label(PgRun, "", 24, "text", { Position = UDim2.fromOffset(4, 0), Size = UDim2.new(1, -8, 0, 28), Font = Enum.Font.GothamBold, TextTruncate = Enum.TextTruncate.AtEnd })
+local RunStatus = label(PgRun, "", 18, "text", { Position = UDim2.fromOffset(4, 40), Size = UDim2.new(1, -8, 0, 52), TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top })
+local BarTrack = new("Frame", { Position = UDim2.fromOffset(4, 108), Size = UDim2.new(1, -8, 0, 5), BorderSizePixel = 0 }, PgRun)
+bind(BarTrack, { BackgroundColor3 = "elem" })
+corner(BarTrack, 3)
+local BarFill = new("Frame", { Size = UDim2.fromScale(0, 1), BorderSizePixel = 0 }, BarTrack)
+bind(BarFill, { BackgroundColor3 = "accent" })
+corner(BarFill, 3)
+local RunSub = label(PgRun, "", 15, "sub", { Position = UDim2.fromOffset(4, 120), Size = UDim2.new(1, -8, 0, 18) })
+
+local BtnSave = button(PgRun, { text = "Salvar", icon = "save", variant = "accent", size = UDim2.fromOffset(200, 52), pos = UDim2.fromOffset(0, 250) })
+local BtnStop = button(PgRun, { text = "Parar", icon = "stop", variant = "danger", size = UDim2.fromOffset(200, 52), pos = UDim2.fromOffset(208, 250) })
+local BtnBack = button(PgRun, { text = "Voltar", icon = "back", size = UDim2.fromOffset(200, 52), pos = UDim2.fromOffset(416, 250) })
+
+local function setBar(a) tween(BarFill, 0.3, { Size = UDim2.fromScale(math.clamp(a, 0, 1), 1) }) end
+
+------------------------------------------------------------------------------------------
+-- EDITOR (seleção de parts + ESP)
+------------------------------------------------------------------------------------------
+local Editor = { active = false, data = nil, marks = {}, pending = nil, pendingBox = nil, pendingTween = nil, conns = {} }
+Hub.Editor = Editor
+
+local function newBox(part, color, thick, tr)
+    return new("SelectionBox", {
+        Adornee = part, Color3 = color, LineThickness = thick or 0.02, SurfaceColor3 = color, SurfaceTransparency = tr or 0.82,
+    }, EspFolder)
+end
+local function newTag(part, text, color)
+    local g = new("BillboardGui", {
+        Adornee = part, AlwaysOnTop = true, Size = UDim2.fromOffset(34, 34), MaxDistance = math.huge,
+        StudsOffsetWorldSpace = Vector3.new(0, part.Size.Y / 2 + 2.5, 0),
+    }, EspFolder)
+    local l = new("TextLabel", {
+        Size = UDim2.fromScale(1, 1), BackgroundColor3 = color, Text = text, TextSize = 20, Font = Enum.Font.GothamBold,
+        TextColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0,
+    }, g)
+    corner(l, 17)
+    return g, l
+end
+
+local function refreshEditor()
+    local c = countCats(Editor.data or { parts = {} })
+    CountLabel.Text = ("Perigoso %d   •   Teto %d   •   Parede %d   •   Parkour %d"):format(c.Danger, c.Ceiling, c.Wall, c.Parkour)
+    local p = Editor.pending
+    if p then
+        local m = Editor.marks[p]
+        SelText.Text = p.Name .. (m and ("   (atual: " .. CATBY[m.e.cat].label .. ")") or "   (sem categoria)")
+        RemoveBtn.Instance.Visible = m ~= nil
+    else
+        SelText.Text = "Nenhuma part selecionada"
+        RemoveBtn.Instance.Visible = false
+    end
+    for _, ch in pairs(Chips) do ch.SetEnabled(p ~= nil) end
+end
+
+function Editor.updateOrders()
+    local list = {}
+    for _, m in pairs(Editor.marks) do if m.e.cat == "Parkour" then list[#list + 1] = m end end
+    table.sort(list, function(a, b) return (a.e.order or 0) < (b.e.order or 0) end)
+    for i, m in ipairs(list) do
+        m.e.order = i
+        if m.tagLabel then m.tagLabel.Text = tostring(i) end
+    end
+end
+
+function Editor.attach(part, e)
+    local cat = CATBY[e.cat]
+    if not cat then return end
+    local m = { e = e, box = newBox(part, cat.color) }
+    if e.cat == "Parkour" then m.tag, m.tagLabel = newTag(part, tostring(e.order or 0), cat.color) end
+    Editor.marks[part] = m
+end
+
+function Editor.detach(part, removeEntry)
+    local m = Editor.marks[part]
+    if not m then return end
+    if m.box then m.box:Destroy() end
+    if m.tag then m.tag:Destroy() end
+    Editor.marks[part] = nil
+    if removeEntry and Editor.data then
+        for i, x in ipairs(Editor.data.parts) do
+            if x == m.e then table.remove(Editor.data.parts, i) break end
+        end
+    end
+end
+
+function Editor.mark(part, cat)
+    local d = Editor.data
+    if not d then return end
+    Editor.detach(part, true)
+    local e = { n = part.Name, cat = cat, cf = { part.CFrame:GetComponents() }, s = { part.Size.X, part.Size.Y, part.Size.Z } }
+    if cat == "Parkour" then
+        local mx = 0
+        for _, x in ipairs(d.parts) do if x.cat == "Parkour" then mx = math.max(mx, x.order or 0) end end
+        e.order = mx + 1
+    end
+    d.parts[#d.parts + 1] = e
+    Editor.attach(part, e)
+    Editor.updateOrders()
+    d.plan = nil
+    saveParkour(d)
+end
+
+function Editor.clearPending()
+    if Editor.pendingTween then Editor.pendingTween:Cancel(); Editor.pendingTween = nil end
+    if Editor.pendingBox then Editor.pendingBox:Destroy(); Editor.pendingBox = nil end
+    Editor.pending = nil
+end
+
+function Editor.select(part)
+    if Editor.pending == part then
+        Editor.clearPending()
+        refreshEditor()
+        return
+    end
+    Editor.clearPending()
+    Editor.pending = part
+    Editor.pendingBox = newBox(part, Color3.new(1, 1, 1), 0.03, 0.7)
+    Editor.pendingTween = TweenService:Create(Editor.pendingBox, TweenInfo.new(0.6, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), { SurfaceTransparency = 0.93 })
+    Editor.pendingTween:Play()
+    refreshEditor()
+end
+
+function Editor.assign(cat)
+    local p = Editor.pending
+    if not p then return end
+    Editor.mark(p, cat)
+    Editor.clearPending()
+    refreshEditor()
+    toast(CATBY[cat].label .. " marcado")
+end
+
+function Editor.unmarkPending()
+    local p = Editor.pending
+    if not p or not Editor.marks[p] then return end
+    Editor.detach(p, true)
+    Editor.updateOrders()
+    if Editor.data then Editor.data.plan = nil; saveParkour(Editor.data) end
+    Editor.clearPending()
+    refreshEditor()
+    toast("Marcação removida")
+end
+
+local function worldPick(x, y)
+    local cam = Workspace.CurrentCamera
+    if not cam then return nil end
+    local ray = cam:ScreenPointToRay(x, y)
+    local rp = RaycastParams.new()
+    rp.FilterType = Enum.RaycastFilterType.Exclude
+    local ex = {}
+    for _, p in ipairs(Players:GetPlayers()) do if p.Character then ex[#ex + 1] = p.Character end end
+    rp.FilterDescendantsInstances = ex
+    local r = Workspace:Raycast(ray.Origin, ray.Direction * 2000, rp)
+    if r and r.Instance and r.Instance:IsA("BasePart") and r.Instance ~= Workspace.Terrain then return r.Instance end
+end
+
+function Editor.open(data)
+    Editor.close()
+    Editor.active, Editor.data = true, data
+    local res = resolveParts(data)
+    for _, e in ipairs(data.parts) do
+        local p = res.byEntry[e]
+        if p then Editor.attach(p, e) end
+    end
+    Editor.updateOrders()
+    if res.missing > 0 then toast(res.missing .. " part(s) não encontradas no mapa") end
+    local st
+    Editor.conns[1] = UserInputService.InputBegan:Connect(function(i, gp)
+        if gp then return end
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            st = { pos = Vector2.new(i.Position.X, i.Position.Y), t = os.clock(), ty = i.UserInputType }
+        end
+    end)
+    Editor.conns[2] = UserInputService.InputEnded:Connect(function(i)
+        if st and i.UserInputType == st.ty then
+            local s = st
+            st = nil
+            local e = Vector2.new(i.Position.X, i.Position.Y)
+            if (e - s.pos).Magnitude < 12 and os.clock() - s.t < 0.4 then
+                local part = worldPick(s.pos.X, s.pos.Y)
+                if part then Editor.select(part) end
+            end
+        end
+    end)
+    EdTitle.Text = data.name
+    refreshEditor()
+end
+
+function Editor.close()
+    for _, c in ipairs(Editor.conns) do pcall(function() c:Disconnect() end) end
+    Editor.conns = {}
+    for part in pairs(Editor.marks) do Editor.detach(part, false) end
+    Editor.clearPending()
+    Editor.active, Editor.data = false, nil
+end
+
+openEditor = function(name)
+    local d = Parkours[name]
+    if not d then return end
+    stopRun()
+    Editor.open(d)
+    navigate("Editor", 1)
+end
+
+BtnDone.Instance.Activated:Connect(function()
+    local d = Editor.data
+    if not d then return end
+    saveParkour(d)
+    Editor.close()
+    refreshList()
+    navigate("Main", -1)
+    toast("Parkour salvo")
+end)
+BtnDelP.Instance.Activated:Connect(function()
+    local d = Editor.data
+    if not d then return end
+    local n = d.file
+    confirmDelete(n, function() Editor.close(); navigate("Main", -1) end)
+end)
+
+------------------------------------------------------------------------------------------
+-- MOTOR DE PARKOUR  (grafo A* com saltos + pathfinding de reserva + executor)
+------------------------------------------------------------------------------------------
+local Run = { token = 0, active = false, plan = nil, data = nil, world = nil, controls = nil, viz = nil }
+local Hmax = CFG.Player.JumpHeight
+local SPEED = CFG.Player.WalkRun
+
+local function getChar()
+    local c = LocalPlayer.Character
+    if not c then return end
+    local h, r = c:FindFirstChildOfClass("Humanoid"), c:FindFirstChild("HumanoidRootPart")
+    if h and r and h.Health > 0 then return c, h, r end
+end
+local function footOffset(hum, hrp)
+    if hum.RigType == Enum.HumanoidRigType.R6 then return 3 end
+    return hum.HipHeight + hrp.Size.Y / 2
+end
+
+local function rayParams()
+    local rp = RaycastParams.new()
+    rp.FilterType = Enum.RaycastFilterType.Exclude
+    local ex = {}
+    for _, p in ipairs(Players:GetPlayers()) do if p.Character then ex[#ex + 1] = p.Character end end
+    rp.FilterDescendantsInstances = ex
+    rp.IgnoreWater = true
+    pcall(function() rp.RespectCanCollide = true end)
+    return rp
+end
+
+local function buildWorld(parts)
+    local W = { danger = parts.danger, wall = parts.wall, ceiling = parts.ceiling, dangerSet = {}, wallSet = {}, mods = {} }
+    for _, p in ipairs(W.danger) do
+        W.dangerSet[p] = true
+        local m = Instance.new("PathfindingModifier"); m.Label = "Danger"; m.Parent = p; W.mods[#W.mods + 1] = m
+    end
+    for _, p in ipairs(W.wall) do
+        W.wallSet[p] = true
+        local m = Instance.new("PathfindingModifier"); m.Label = "Wall"; m.Parent = p; W.mods[#W.mods + 1] = m
+    end
+    W.rp = rayParams()
+    W.ceilRP = RaycastParams.new()
+    W.ceilRP.FilterType = Enum.RaycastFilterType.Include
+    W.ceilRP.FilterDescendantsInstances = W.ceiling
+    return W
+end
+local function destroyWorld(W)
+    if not W then return end
+    for _, m in ipairs(W.mods) do pcall(function() m:Destroy() end) end
+end
+
+-- visualização da trajetória (bolinhas neon no mapa)
+local function clearViz()
+    if Run.viz then pcall(function() Run.viz:Destroy() end); Run.viz = nil end
+end
+local function drawViz(plan)
+    clearViz()
+    local f = Instance.new("Folder")
+    f.Name = "SolaraHubPath"
+    f.Parent = Workspace
+    Run.viz = f
+    local function dot(p, color, size)
+        local d = Instance.new("Part")
+        d.Shape = Enum.PartType.Ball
+        d.Size = Vector3.new(size, size, size)
+        d.Anchored, d.CanCollide, d.CanQuery, d.CanTouch, d.CastShadow = true, false, false, false, false
+        d.Material = Enum.Material.Neon
+        d.Color = color
+        d.Position = p + Vector3.new(0, 0.7, 0)
+        d.Parent = f
+    end
+    local n = 0
+    for _, w in ipairs(plan.w) do
+        n += 1
+        if n > 400 then break end
+        if w.k == "jump" then
+            dot(w.p, Color3.fromRGB(255, 176, 59), 1.1)
+            if w.land then dot(w.land, Color3.fromRGB(80, 220, 130), 1.1) end
+        elseif w.k == "drop" then dot(w.p, Color3.fromRGB(90, 170, 255), 0.9)
+        elseif w.k == "hop" then dot(w.p, Color3.fromRGB(255, 176, 59), 0.9)
+        else dot(w.p, Color3.new(1, 1, 1), 0.7) end
+    end
+end
+
+-- física / alcance
+local function reachDist(h, dh, speed)
+    local g = Workspace.Gravity
+    local v = math.sqrt(2 * g * h)
+    local disc = v * v - 2 * g * dh
+    if disc < 0 then return nil end
+    return speed * (v + math.sqrt(disc)) / g
+end
+local function flightTime(h, dy)
+    local g = Workspace.Gravity
+    local v = math.sqrt(2 * g * h)
+    local disc = v * v - 2 * g * dy
+    if disc < 0 then return nil end
+    return (v + math.sqrt(disc)) / g
+end
+
+-- teto: espaço livre acima da cabeça (inclui parts marcadas como Teto)
+local function headroom(W, feet)
+    local from = feet + Vector3.new(0, 5.6, 0)
+    local best = math.huge
+    local r = Workspace:Raycast(from, Vector3.new(0, 14, 0), W.rp)
+    if r then best = math.min(best, r.Position.Y - from.Y) end
+    if #W.ceiling > 0 then
+        local r2 = Workspace:Raycast(from, Vector3.new(0, 14, 0), W.ceilRP)
+        if r2 then best = math.min(best, r2.Position.Y - from.Y) end
+    end
+    return best
+end
+local function jumpLimit(W, a, b)
+    local ha = math.min(headroom(W, a), headroom(W, (a + b) / 2), headroom(W, b)) - 0.15
+    if ha < Hmax then return math.max(ha, 0) end
+    return nil
+end
+
+-- perigo / parede
+local function boxDist(part, p)
+    local cf, h = part.CFrame, part.Size / 2
+    local lp = cf:PointToObjectSpace(p)
+    local c = Vector3.new(math.clamp(lp.X, -h.X, h.X), math.clamp(lp.Y, -h.Y, h.Y), math.clamp(lp.Z, -h.Z, h.Z))
+    local cp = cf:PointToWorldSpace(c)
+    return (p - cp).Magnitude, cp
+end
+local function hazardNear(W, pos, feet, rd, rw)
+    for _, p in ipairs(W.danger) do
+        local d, cp = boxDist(p, pos)
+        if d < rd and cp.Y > feet + 0.7 then return p, cp end
+    end
+    for _, p in ipairs(W.wall) do
+        local d, cp = boxDist(p, pos)
+        if d < rw and cp.Y > feet + 0.7 then return p, cp end
+    end
+end
+local function legHazard(W, a, b)
+    if #W.danger + #W.wall == 0 then return false end
+    local d = b - a
+    local n = math.max(1, math.ceil(d.Magnitude / 2.5))
+    for s = 0, n do
+        local p = a + d * (s / n)
+        if hazardNear(W, p + Vector3.new(0, 3, 0), p.Y, 3.4, 2.4) then return true end
+        local r = Workspace:Raycast(p + Vector3.new(0, 2, 0), Vector3.new(0, -6, 0), W.rp)
+        if r and W.dangerSet[r.Instance] then return true end
+    end
+    return false
+end
+local function lineClear(W, a, b)
+    for _, hh in ipairs({ 1.3, 3.6 }) do
+        local o = Vector3.new(0, hh, 0)
+        if Workspace:Raycast(a + o, b - a, W.rp) then return false end
+    end
+    return true
+end
+local function groundOk(W, a, b)
+    local d = b - a
+    local len = d.Magnitude
+    if len < 0.1 then return true end
+    local n = math.ceil(len / 3)
+    for s = 1, n - 1 do
+        local p = a + d * (s / n)
+        local r = Workspace:Raycast(p + Vector3.new(0, 2, 0), Vector3.new(0, -8, 0), W.rp)
+        if not r or W.dangerSet[r.Instance] or math.abs(r.Position.Y - p.Y) > 2.5 then return false end
+    end
+    return true
+end
+
+local function partTop(part)
+    local rp = RaycastParams.new()
+    rp.FilterType = Enum.RaycastFilterType.Include
+    rp.FilterDescendantsInstances = { part }
+    local m = part.Size.Magnitude
+    local r = Workspace:Raycast(part.Position + Vector3.new(0, m + 5, 0), Vector3.new(0, -(m * 2 + 10), 0), rp)
+    if r then return r.Position end
+    return part.Position + Vector3.new(0, part.Size.Y / 2, 0)
+end
+
+local function computePath(a, b)
+    local path = PathfindingService:CreatePath({
+        AgentRadius = 2.2, AgentHeight = 5, AgentCanJump = true, AgentCanClimb = false, WaypointSpacing = 5,
+        Costs = { Danger = math.huge, Wall = math.huge },
+    })
+    local ok = pcall(function() path:ComputeAsync(a, b) end)
+    if not ok or path.Status ~= Enum.PathStatus.Success then return nil end
+    local out = {}
+    for _, w in ipairs(path:GetWaypoints()) do
+        out[#out + 1] = { p = w.Position, j = (w.Action == Enum.PathWaypointAction.Jump) }
+    end
+    return out
+end
+
+-- heap binário
+local function heapNew() return { n = 0, ids = {}, fs = {} } end
+local function heapPush(h, id, f)
+    h.n += 1
+    local i = h.n
+    h.ids[i], h.fs[i] = id, f
+    while i > 1 do
+        local p = math.floor(i / 2)
+        if h.fs[p] <= h.fs[i] then break end
+        h.ids[p], h.ids[i] = h.ids[i], h.ids[p]
+        h.fs[p], h.fs[i] = h.fs[i], h.fs[p]
+        i = p
+    end
+end
+local function heapPop(h)
+    local id = h.ids[1]
+    h.ids[1], h.fs[1] = h.ids[h.n], h.fs[h.n]
+    h.ids[h.n], h.fs[h.n] = nil, nil
+    h.n -= 1
+    local i = 1
+    while true do
+        local l, r, s = i * 2, i * 2 + 1, i
+        if l <= h.n and h.fs[l] < h.fs[s] then s = l end
+        if r <= h.n and h.fs[r] < h.fs[s] then s = r end
+        if s == i then break end
+        h.ids[s], h.ids[i] = h.ids[i], h.ids[s]
+        h.fs[s], h.fs[i] = h.fs[i], h.fs[s]
+        i = s
+    end
+    return id
+end
+
+-- o arco do pulo está livre de obstáculos?
+local function arcClear(W, p, q, h)
+    local g = Workspace.Gravity
+    local v = math.sqrt(2 * g * h)
+    local dy = q.Y - p.Y
+    local disc = v * v - 2 * g * dy
+    if disc < 0 then return false end
+    local T = (v + math.sqrt(disc)) / g
+    local n = 5
+    local prev = p
+    for k = 1, n do
+        local tau = T * k / n
+        local pt = Vector3.new(p.X + (q.X - p.X) * k / n, p.Y + v * tau - 0.5 * g * tau * tau, p.Z + (q.Z - p.Z) * k / n)
+        if k == n then pt = q end
+        for _, oh in ipairs({ 0.6, 3.4 }) do
+            local o = Vector3.new(0, oh, 0)
+            if Workspace:Raycast(prev + o, pt - prev, W.rp) then return false end
+        end
+        prev = pt
+    end
+    return true
+end
+
+-- ponto exato de decolagem (na borda, ou antes da parede em saltos para cima)
+local function refineTakeoff(W, pa, pb)
+    local d = Vector3.new(pb.X - pa.X, 0, pb.Z - pa.Z)
+    local len = d.Magnitude
+    if len < 0.1 then return pa end
+    local dir = d.Unit
+    local dy = pb.Y - pa.Y
+    local best, sEnd = pa, 0
+    local maxS = math.min(len, 9)
+    local s = 0.5
+    while s <= maxS do
+        local pt = pa + dir * s
+        local r = Workspace:Raycast(pt + Vector3.new(0, 1.5, 0), Vector3.new(0, -3.2, 0), W.rp)
+        if not r or W.dangerSet[r.Instance] or math.abs(r.Position.Y - pa.Y) > 1.0 then break end
+        if Workspace:Raycast(pt + Vector3.new(0, 0.7, 0), dir * 1.2, W.rp) then break end
+        best = Vector3.new(pt.X, r.Position.Y, pt.Z)
+        sEnd = s
+        s += 0.5
+    end
+    if dy > 1.3 then
+        local g = Workspace.Gravity
+        local v = math.sqrt(2 * g * Hmax)
+        local disc = v * v - 2 * g * (dy + 0.5)
+        local tr = disc > 0 and (v - math.sqrt(disc)) / g or 0.3
+        local need = SPEED * tr + 0.6
+        local st = math.max(0, sEnd + 1.0 - need)
+        local pt = pa + dir * st
+        return Vector3.new(pt.X, pa.Y, pt.Z)
+    end
+    return best
+end
+
+-- planejador principal: amostra o mapa em grafo e roda A* (andar, cair, pular)
+local function astarPlan(W, a, b, seg, token)
+    local flat = Vector3.new(b.X - a.X, 0, b.Z - a.Z).Magnitude
+    local spacing = 2
+    local margin = math.clamp(flat * 0.4, 28, 70)
+    local minX, maxX = math.min(a.X, b.X) - margin, math.max(a.X, b.X) + margin
+    local minZ, maxZ = math.min(a.Z, b.Z) - margin, math.max(a.Z, b.Z) + margin
+    local area = (maxX - minX) * (maxZ - minZ)
+    if area / (spacing * spacing) > 3600 then spacing = math.min(9, math.sqrt(area / 3600)) end
+    local yTop = math.max(a.Y, b.Y) + 35
+    local yBot = math.min(a.Y, b.Y) - 70
+    local grav = Workspace.Gravity
+
+    local nodes, hash = {}, {}
+    local function keyI(ix, iz) return (ix + 32768) * 65536 + (iz + 32768) end
+    local function cellOf(p) return math.floor(p.X / spacing), math.floor(p.Z / spacing) end
+    local function addNode(p, part)
+        local id = #nodes + 1
+        nodes[id] = { p = p, part = part }
+        local ix, iz = cellOf(p)
+        local k = keyI(ix, iz)
+        local t = hash[k]
+        if not t then t = {}; hash[k] = t end
+        t[#t + 1] = id
+        return id
+    end
+    local function nearby(p, r)
+        local ix, iz = cellOf(p)
+        local out = {}
+        for dx = -r, r do
+            for dz = -r, r do
+                local t = hash[keyI(ix + dx, iz + dz)]
+                if t then for _, id in ipairs(t) do out[#out + 1] = id end end
+            end
+        end
+        return out
+    end
+
+    -- 1) amostragem de superfícies andáveis (até 3 camadas por célula)
+    local ops = 0
+    local x0, z0 = math.floor(minX / spacing), math.floor(minZ / spacing)
+    local x1, z1 = math.floor(maxX / spacing), math.floor(maxZ / spacing)
+    for ix = x0, x1 do
+        for iz = z0, z1 do
+            local x, z = (ix + 0.5) * spacing, (iz + 0.5) * spacing
+            local y = yTop
+            for _ = 1, 3 do
+                local r = Workspace:Raycast(Vector3.new(x, y, z), Vector3.new(0, -(y - yBot), 0), W.rp)
+                if not r then break end
+                local inst, p = r.Instance, r.Position
+                if r.Normal.Y > 0.55 and not W.dangerSet[inst] and not W.wallSet[inst] then
+                    if Workspace:Raycast(p + Vector3.new(0, 0.15, 0), Vector3.new(0, 4.6, 0), W.rp) == nil
+                        and not hazardNear(W, p + Vector3.new(0, 3, 0), p.Y, 3.0, 2.2) then
+                        addNode(p, inst)
+                    end
+                end
+                y = p.Y - 0.25
+                ops += 1
+            end
+            ops += 1
+            if ops % 700 == 0 then
+                task.wait()
+                if Run.token ~= token then return nil, "stopped" end
+            end
+        end
+    end
+    local startId = addNode(a, nil)
+    local goalId = addNode(b, nil)
+
+    local function dGoal(p) return math.sqrt((p.X - b.X) ^ 2 + (p.Z - b.Z) ^ 2) end
+    local maxReach = (reachDist(Hmax, 0, SPEED) or 12) * 0.85
+    local R = math.max(2, math.ceil(maxReach / spacing))
+
+    -- 2) arestas (calculadas sob demanda)
+    local wcache = {}
+    local function walkOk(ia, ib)
+        local k = ia < ib and ia * 100000 + ib or ib * 100000 + ia
+        local c = wcache[k]
+        if c ~= nil then return c end
+        local p, q = nodes[ia].p, nodes[ib].p
+        local d = q - p
+        local ok = true
+        if Workspace:Raycast(p + Vector3.new(0, 1.3, 0), d, W.rp) or Workspace:Raycast(p + Vector3.new(0, 3.7, 0), d, W.rp) then
+            ok = false
+        else
+            local m = (p + q) / 2
+            local r = Workspace:Raycast(m + Vector3.new(0, 2, 0), Vector3.new(0, -5, 0), W.rp)
+            if not r or W.dangerSet[r.Instance] or math.abs(r.Position.Y - m.Y) > 1.6 then ok = false end
+        end
+        wcache[k] = ok
+        return ok
+    end
+    local function isEdge(id)
+        local n = nodes[id]
+        if n.edge ~= nil then return n.edge end
+        local ix, iz = cellOf(n.p)
+        local e = false
+        for _, d in ipairs({ { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }) do
+            local found = false
+            local t = hash[keyI(ix + d[1], iz + d[2])]
+            if t then
+                for _, jid in ipairs(t) do
+                    if math.abs(nodes[jid].p.Y - n.p.Y) <= 1.3 then found = true break end
+                end
+            end
+            if not found then e = true break end
+        end
+        n.edge = e
+        return e
+    end
+    local function expand(id)
+        local n = nodes[id]
+        if n.edges then return n.edges end
+        local edges = {}
+        n.edges = edges
+        local p = n.p
+        -- andar / cair
+        for _, jid in ipairs(nearby(p, 1)) do
+            if jid ~= id then
+                local q = nodes[jid].p
+                local dx, dz = q.X - p.X, q.Z - p.Z
+                local d = math.sqrt(dx * dx + dz * dz)
+                local dy = q.Y - p.Y
+                if d > 0.05 and d <= spacing * 1.6 then
+                    if math.abs(dy) <= 1.3 then
+                        if walkOk(id, jid) then edges[#edges + 1] = { to = jid, cost = d / SPEED, kind = "walk" } end
+                    elseif dy < -1.3 and dy > -18 then
+                        local h0 = Vector3.new(q.X, p.Y, q.Z) - p
+                        if not Workspace:Raycast(p + Vector3.new(0, 1.3, 0), h0, W.rp) then
+                            local top = Vector3.new(q.X, p.Y + 1.3, q.Z)
+                            if not Workspace:Raycast(top, Vector3.new(0, (q.Y + 0.4) - top.Y, 0), W.rp) then
+                                edges[#edges + 1] = { to = jid, cost = d / SPEED + 0.15 + math.sqrt(2 * -dy / grav), kind = "drop" }
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        -- pular (degraus altos e vãos)
+        local hAvail = math.min(Hmax, headroom(W, p) - 0.15)
+        if hAvail >= 1.6 then
+            local edgeNode = (id == startId) or isEdge(id)
+            local pd = dGoal(p)
+            local cands = {}
+            for _, jid in ipairs(nearby(p, R)) do
+                if jid ~= id then
+                    local q = nodes[jid].p
+                    local dx, dz = q.X - p.X, q.Z - p.Z
+                    local d = math.sqrt(dx * dx + dz * dz)
+                    local dy = q.Y - p.Y
+                    local isStep = dy > 1.3 and d <= 6.5
+                    local isGap = edgeNode and d >= 2.5 and d <= maxReach
+                    if (isStep or isGap) and dy <= hAvail - 0.9 and dy >= -18 and not (math.abs(dy) <= 1.3 and d <= spacing * 1.6) then
+                        local dg = dGoal(q)
+                        if isStep or dg <= pd + 2 then
+                            local reach = reachDist(hAvail, dy, SPEED)
+                            if reach and d <= reach * 0.85 then cands[#cands + 1] = { jid, d, dg } end
+                        end
+                    end
+                end
+            end
+            table.sort(cands, function(x, y) return x[3] < y[3] end)
+            local taken = 0
+            for _, c in ipairs(cands) do
+                if taken >= 8 then break end
+                if arcClear(W, p, nodes[c[1]].p, hAvail) then
+                    local pen = (c[1] ~= goalId and isEdge(c[1])) and 0.25 or 0
+                    edges[#edges + 1] = { to = c[1], cost = c[2] / SPEED + 0.4 + pen, kind = "jump" }
+                    taken += 1
+                end
+            end
+        end
+        return edges
+    end
+
+    -- 3) A*
+    local heap = heapNew()
+    local gs, came, closed = { [startId] = 0 }, {}, {}
+    heapPush(heap, startId, dGoal(a) / SPEED)
+    local it, found = 0, false
+    while heap.n > 0 do
+        local id = heapPop(heap)
+        if id == goalId then found = true break end
+        if not closed[id] then
+            closed[id] = true
+            for _, e in ipairs(expand(id)) do
+                local ng = gs[id] + e.cost
+                if not gs[e.to] or ng < gs[e.to] - 1e-6 then
+                    gs[e.to] = ng
+                    came[e.to] = { id, e }
+                    heapPush(heap, e.to, ng + dGoal(nodes[e.to].p) / SPEED)
+                end
+            end
+            it += 1
+            if it % 120 == 0 then
+                task.wait()
+                if Run.token ~= token then return nil, "stopped" end
+            end
+            if it > 9000 then break end
+        end
+    end
+    if not found then return nil, ("A* sem rota (%d pontos)"):format(#nodes) end
+
+    -- 4) reconstruir
+    local chain, cur = {}, goalId
+    while cur ~= startId do
+        local c = came[cur]
+        table.insert(chain, 1, { from = c[1], to = cur, e = c[2] })
+        cur = c[1]
+    end
+    local wps, nJump = {}, 0
+    for _, st in ipairs(chain) do
+        local pa, pb = nodes[st.from].p, nodes[st.to].p
+        if st.e.kind == "walk" then
+            wps[#wps + 1] = { p = pb, k = "walk", s = seg }
+        elseif st.e.kind == "drop" then
+            wps[#wps + 1] = { p = pb, k = "drop", s = seg }
+        else
+            local take = refineTakeoff(W, pa, pb)
+            wps[#wps + 1] = { p = take, k = "jump", land = pb, s = seg, h = jumpLimit(W, take, pb) }
+            nJump += 1
+        end
+    end
+    -- simplificar trechos de caminhada
+    local out, anchor, k = {}, a, 1
+    while k <= #wps do
+        local w = wps[k]
+        if w.k ~= "walk" then
+            out[#out + 1] = w
+            anchor = (w.k == "jump") and w.land or w.p
+            k += 1
+        else
+            local runEnd = k
+            while wps[runEnd + 1] and wps[runEnd + 1].k == "walk" do runEnd += 1 end
+            local best = k
+            for m = runEnd, k + 1, -1 do
+                local q = wps[m].p
+                if lineClear(W, anchor, q) and groundOk(W, anchor, q) and not legHazard(W, anchor, q) then best = m break end
+            end
+            out[#out + 1] = wps[best]
+            anchor = wps[best].p
+            k = best + 1
+        end
+    end
+    if #out == 0 then out[1] = { p = b, k = "walk", s = seg } end
+    out[#out].e = true
+    return out, ("A*: %d pontos, %d salto(s)"):format(#nodes, nJump)
+end
+
+local function directJump(W, a, b, seg)
+    local flat = Vector3.new(b.X - a.X, 0, b.Z - a.Z).Magnitude
+    local ha = math.min(Hmax, headroom(W, a) - 0.15)
+    local dy = b.Y - a.Y
+    if ha < 1.6 or dy > ha - 0.9 or dy < -20 then return nil end
+    local reach = reachDist(ha, dy, SPEED)
+    if not reach or flat > reach * 0.92 then return nil end
+    local take = refineTakeoff(W, a, b)
+    if not arcClear(W, take, b, ha) then return nil end
+    return { { p = take, k = "jump", land = b, s = seg, e = true, h = jumpLimit(W, take, b) } }
+end
+
+local function planSegment(W, a, b, seg, token)
+    local flat = Vector3.new(b.X - a.X, 0, b.Z - a.Z).Magnitude
+    if flat < 80 and math.abs(b.Y - a.Y) < 1.5 and lineClear(W, a, b) and groundOk(W, a, b) and not legHazard(W, a, b) then
+        return { { p = b, k = "walk", s = seg, e = true } }, "linha reta"
+    end
+    local wps, info = astarPlan(W, a, b, seg, token)
+    if wps then return wps, info end
+    if Run.token ~= token then return nil, "stopped" end
+    local dj = directJump(W, a, b, seg)
+    if dj then return dj, "salto direto" end
+    local pts = computePath(a, b)
+    if pts then
+        local out = {}
+        for idx, w in ipairs(pts) do
+            if not (idx == 1 and (w.p - a).Magnitude < 2.5) then
+                out[#out + 1] = { p = w.p, k = w.j and "hop" or "walk", s = seg }
+            end
+        end
+        if #out == 0 then out[1] = { p = b, k = "walk", s = seg } end
+        out[#out].e = true
+        return out, "pathfinding do Roblox"
+    end
+    return nil, info
+end
+
+local function r2(n) return math.floor(n * 100 + 0.5) / 100 end
+local KC = { walk = 1, drop = 2, jump = 3, hop = 4 }
+local KN = { "walk", "drop", "jump", "hop" }
+local function calcMinY(plan)
+    local m = plan.start.Y
+    for _, w in ipairs(plan.w) do
+        m = math.min(m, w.p.Y)
+        if w.land then m = math.min(m, w.land.Y) end
+    end
+    for _, t in ipairs(plan.t) do m = math.min(m, t.Y) end
+    plan.minY = m
+end
+local function encodePlan(plan)
+    local out = { v = 2, start = { r2(plan.start.X), r2(plan.start.Y), r2(plan.start.Z) }, t = {}, w = {} }
+    for _, t in ipairs(plan.t) do out.t[#out.t + 1] = { r2(t.X), r2(t.Y), r2(t.Z) } end
+    for _, w in ipairs(plan.w) do
+        local l = w.land0 or w.land
+        out.w[#out.w + 1] = {
+            r2(w.p.X), r2(w.p.Y), r2(w.p.Z), KC[w.k] or 1,
+            l and r2(l.X) or 0, l and r2(l.Y) or 0, l and r2(l.Z) or 0,
+            w.h and r2(w.h) or -1, w.s or 1, w.e and 1 or 0,
+        }
+    end
+    return out
+end
+local function decodePlan(d)
+    if d.v ~= 2 then error("formato antigo") end
+    local plan = { w = {}, t = {}, start = Vector3.new(d.start[1], d.start[2], d.start[3]) }
+    for _, t in ipairs(d.t) do plan.t[#plan.t + 1] = Vector3.new(t[1], t[2], t[3]) end
+    for _, w in ipairs(d.w) do
+        local k = KN[w[4]] or "walk"
+        plan.w[#plan.w + 1] = {
+            p = Vector3.new(w[1], w[2], w[3]), k = k, land = (k == "jump") and Vector3.new(w[5], w[6], w[7]) or nil,
+            h = (w[8] >= 0) and w[8] or nil, s = w[9], e = w[10] == 1,
+        }
+    end
+    calcMinY(plan)
+    return plan
+end
+
+local function generatePlan(W, parts, token, onProg)
+    local _, hum, hrp = getChar()
+    if not hum then return nil, "Personagem indisponível" end
+    local feet = hrp.Position - Vector3.new(0, footOffset(hum, hrp), 0)
+    local plan = { w = {}, t = {}, start = feet }
+    local cur = feet
+    for idx, part in ipairs(parts) do
+        if Run.token ~= token then return nil, "stopped" end
+        onProg(idx, #parts, nil)
+        local tgt = partTop(part)
+        local seg, info = planSegment(W, cur, tgt, idx, token)
+        if not seg then
+            if Run.token ~= token then return nil, "stopped" end
+            local flat = Vector3.new(tgt.X - cur.X, 0, tgt.Z - cur.Z).Magnitude
+            return nil, ("Sem rota para a parte %d (%s). Distância %.0f, desnível %.1f"):format(idx, tostring(info), flat, tgt.Y - cur.Y)
+        end
+        for _, w in ipairs(seg) do plan.w[#plan.w + 1] = w end
+        plan.t[idx] = tgt
+        onProg(idx, #parts, info)
+        cur = tgt
+        task.wait()
+    end
+    calcMinY(plan)
+    return plan
+end
+
+local function segDist2D(p, a, b)
+    local ab = Vector3.new(b.X - a.X, 0, b.Z - a.Z)
+    local ap = Vector3.new(p.X - a.X, 0, p.Z - a.Z)
+    local l2 = ab:Dot(ab)
+    if l2 < 0.01 then return ap.Magnitude end
+    local t = math.clamp(ap:Dot(ab) / l2, 0, 1)
+    return (ap - ab * t).Magnitude
+end
+
+-- executor: anda, pula, vira e corre sozinho (sem mexer na câmera)
+local function runPlan(W, plan, token, onSeg, onInfo)
+    local _, hum, hrp = getChar()
+    if not hum then return "fail", "Personagem indisponível" end
+    local P = CFG.Player
+    local orig = { ws = hum.WalkSpeed, jp = hum.JumpPower, jh = hum.JumpHeight, slope = hum.MaxSlopeAngle, auto = hum.AutoRotate }
+    hum.WalkSpeed = P.WalkRun
+    hum.JumpPower = P.JumpPower
+    hum.JumpHeight = P.JumpHeight
+    hum.MaxSlopeAngle = P.MaxStopAngle
+    hum.AutoRotate = true
+    pcall(function()
+        Run.controls = require(LocalPlayer.PlayerScripts:WaitForChild("PlayerModule", 3)):GetControls()
+        Run.controls:Disable()
+    end)
+
+    local wps, i, stage = plan.w, 1, 0
+    local finished, result, reason, lastSeg = false, "done", nil, nil
+    local function finish(r, why)
+        if finished then return end
+        finished, result, reason = true, r, why
+        local cw = wps[i]
+        lastSeg = cw and cw.s or lastSeg
+    end
+    local lastProg, lastDist = os.clock(), math.huge
+    local replans, jumpCD, lastJump, tempJump, replanning, jumpFails = 0, 0, 0, false, false, 0
+    local settleT = nil
+    local gateStart, gateMsg, track, rpT = nil, false, {}, os.clock()
+    W.rp = rayParams()
+
+    local function restoreJH()
+        hum.JumpHeight, hum.JumpPower = P.JumpHeight, P.JumpPower
+        tempJump = false
+    end
+    local function doJump(feet, hlim)
+        local ha = headroom(W, feet) - 0.15
+        local lim = hlim
+        if ha < Hmax then lim = lim and math.min(lim, ha) or ha end
+        if lim and lim < Hmax - 0.05 then
+            if lim < 1.2 then return false end
+            hum.JumpHeight = lim
+            hum.JumpPower = math.sqrt(2 * Workspace.Gravity * lim)
+            tempJump = true
+        elseif tempJump then
+            restoreJH()
+        end
+        hum:ChangeState(Enum.HumanoidStateType.Jumping)
+        jumpCD = os.clock() + 0.4
+        lastJump = os.clock()
+        return true
+    end
+    local function advance(wp)
+        local segDone = wp.e and wp.s
+        i += 1
+        stage = 0
+        lastProg, lastDist = os.clock(), math.huge
+        if segDone and onSeg then onSeg(segDone) end
+    end
+    local function replan(feet, seg, why)
+        replanning = true
+        onInfo("Recalculando rota (" .. why .. ")...")
+        task.spawn(function()
+            local target = plan.t[seg]
+            local nw
+            if target then nw = planSegment(W, feet, target, seg, token) end
+            if nw and #nw > 0 then
+                local nl = {}
+                for k = 1, i - 1 do nl[#nl + 1] = wps[k] end
+                for _, w in ipairs(nw) do nl[#nl + 1] = w end
+                for k = i, #wps do if wps[k].s ~= seg then nl[#nl + 1] = wps[k] end end
+                wps, plan.w, stage = nl, nl, 0
+                pcall(drawViz, plan)
+            else
+                replans += 2
+            end
+            lastProg, lastDist, replanning = os.clock(), math.huge, false
+        end)
+    end
+
+    local function step()
+        if Run.token ~= token then return finish("stopped") end
+        local c, h, r = getChar()
+        if not c then return finish("fail", "O personagem caiu") end
+        hum, hrp = h, r
+        if replanning then hum:Move(Vector3.zero, false) return end
+        local pos = hrp.Position
+        local feetV = pos - Vector3.new(0, footOffset(hum, hrp), 0)
+        local grounded = hum.FloorMaterial ~= Enum.Material.Air
+        local now = os.clock()
+        if now - rpT > 3 then W.rp = rayParams(); rpT = now end
+        if feetV.Y < plan.minY - 60 or feetV.Y < Workspace.FallenPartsDestroyHeight + 20 then
+            return finish("fail", "O personagem caiu")
+        end
+        local wp = wps[i]
+        if not wp then return finish("done") end
+        local kind = wp.k
+        local air = (kind == "jump" and stage == 1)
+        local tgt = air and wp.land or wp.p
+        local toT = Vector3.new(tgt.X - pos.X, 0, tgt.Z - pos.Z)
+        local dist = toT.Magnitude
+        local dy = tgt.Y - feetV.Y
+        local dir = dist > 0.01 and toT.Unit or hrp.CFrame.LookVector
+        local vel = hrp.AssemblyLinearVelocity
+        local spd = Vector3.new(vel.X, 0, vel.Z).Magnitude
+        local hold, brake, gateClosed, jumpSp, airSp = false, false, false, nil, nil
+
+        -- chegou no fim de um trecho: para de andar e só segue quando estiver parado
+        local function arrive()
+            if wp.e and wps[i + 1] and grounded then
+                brake = true
+                if not settleT then settleT = now end
+                if spd < 3 or now - settleT > 0.5 then
+                    settleT = nil
+                    advance(wp)
+                    return true
+                end
+                return false
+            end
+            advance(wp)
+            return true
+        end
+
+        if kind == "walk" or kind == "hop" then
+            local radius = wp.e and 2.2 or math.clamp(P.WalkRun * 0.1, 2.2, 3.4)
+            if dist < radius and math.abs(dy) < 4.5 and (not wp.e or grounded or math.abs(dy) < 2.5) then
+                if arrive() then return end
+            end
+        elseif kind == "drop" then
+            if dist < 3 and math.abs(dy) < 2.5 then
+                if arrive() then return end
+            end
+        elseif kind == "jump" then
+            if stage == 0 then
+                -- plataforma-alvo se movendo? mede e espera o momento certo de pular
+                local part = plan.parts and wp.e and plan.parts[wp.s]
+                if part and part.Parent and dist < 14 then
+                    wp.land0 = wp.land0 or wp.land
+                    local live = partTop(part)
+                    local tr = track[part]
+                    local pv = tr and tr.v or Vector3.zero
+                    if tr and now > tr.t then pv = tr.v:Lerp((live - tr.p) / (now - tr.t), 0.3) end
+                    track[part] = { p = live, t = now, v = pv }
+                    if pv.Magnitude > 0.5 or (live - wp.land0).Magnitude > 1.5 then
+                        local hh = math.min(Hmax, wp.h or Hmax)
+                        local T0 = flightTime(hh, live.Y - wp.p.Y)
+                        local lead = T0 and (live + pv * T0) or live
+                        local ddy = lead.Y - wp.p.Y
+                        local dxy = Vector3.new(lead.X - wp.p.X, 0, lead.Z - wp.p.Z).Magnitude
+                        local reach = reachDist(hh, ddy, P.WalkRun)
+                        if reach and ddy <= hh - 0.9 and ddy >= -20 and dxy <= reach * 0.9 then
+                            wp.land = lead
+                        else
+                            gateClosed = true
+                        end
+                    end
+                end
+                local jd = Vector3.new(wp.land.X - wp.p.X, 0, wp.land.Z - wp.p.Z)
+                jd = jd.Magnitude > 0.01 and jd.Unit or dir
+                -- velocidade certa na decolagem: pulo curto não passa do ponto
+                if dist < 9 then
+                    local hh2 = math.min(Hmax, wp.h or Hmax)
+                    local T = flightTime(hh2, wp.land.Y - wp.p.Y)
+                    local dflat = Vector3.new(wp.land.X - wp.p.X, 0, wp.land.Z - wp.p.Z).Magnitude
+                    jumpSp = T and math.clamp(dflat / T * 1.04, 7, P.WalkRun + 2) or P.WalkRun
+                end
+                local along = Vector3.new(wp.p.X - pos.X, 0, wp.p.Z - pos.Z):Dot(jd)
+                if dist < 5 then
+                    local aim = Vector3.new(wp.p.X + jd.X * 2 - pos.X, 0, wp.p.Z + jd.Z * 2 - pos.Z)
+                    dir = aim.Magnitude > 0.05 and aim.Unit or jd
+                end
+                if gateClosed and dist < 4.5 then brake = true end
+                if grounded and now > jumpCD and not gateClosed and (along <= spd * 0.045 + 0.1 or dist < 0.4) then
+                    if doJump(feetV, wp.h) then
+                        stage = 1
+                        onInfo("Pulando...")
+                    else
+                        jumpFails += 1
+                        if jumpFails >= 4 then return finish("fail", "Salto bloqueado por teto baixo") end
+                    end
+                end
+            else
+                if grounded and now - lastJump > 0.3 then
+                    local fd = Vector3.new(wp.land.X - pos.X, 0, wp.land.Z - pos.Z).Magnitude
+                    if fd < 6 and math.abs(wp.land.Y - feetV.Y) < 4 then
+                        if arrive() then return end
+                    else
+                        replans += 1
+                        if replans >= 7 then return finish("fail", "Errou o salto repetidamente") end
+                        replan(feetV, wp.s or 1, "salto errado")
+                        return
+                    end
+                end
+            end
+        end
+
+        -- plataforma fora de alcance: espera parado
+        if gateClosed then
+            gateStart = gateStart or now
+            lastProg, lastDist = now, dist
+            if not gateMsg then gateMsg = true; onInfo("Aguardando a plataforma ficar ao alcance...") end
+            if now - gateStart > 40 then return finish("fail", "A plataforma não ficou ao alcance do salto") end
+        else
+            gateStart, gateMsg = nil, false
+        end
+
+        -- degraus / obstáculos baixos e saltos do pathfinding
+        if grounded and now > jumpCD and not air and kind ~= "jump" then
+            if kind == "hop" and dist <= math.max(3, P.WalkRun * 0.12) then
+                doJump(feetV, wp.h)
+            else
+                local rr = Workspace:Raycast(feetV + Vector3.new(0, 0.7, 0), dir * (1.8 + spd * 0.05), W.rp)
+                if rr and not W.dangerSet[rr.Instance] and not W.wallSet[rr.Instance] and rr.Normal.Y < 0.5 then
+                    local tc = Workspace:Raycast(rr.Position + dir * 0.6 + Vector3.new(0, 10, 0), Vector3.new(0, -11, 0), W.rp)
+                    local hgt = tc and (tc.Position.Y - feetV.Y) or 99
+                    if hgt > 1.0 and hgt <= Hmax - 0.5 then doJump(feetV, nil) end
+                end
+            end
+        end
+
+        -- travado / fora da rota -> recalcula
+        if not air then
+            if dist < lastDist - 0.4 then
+                lastDist, lastProg = dist, now
+            elseif now - lastProg > 1.8 and grounded then
+                replans += 1
+                if replans >= 7 then return finish("fail", "Preso no trecho " .. tostring(wp.s)) end
+                replan(feetV, wp.s or 1, "travado")
+                return
+            end
+            if grounded and now - lastJump > 0.8 then
+                local pw = wps[i - 1]
+                local from = plan.start
+                if pw then from = (pw.k == "jump" and pw.land) or pw.p end
+                if segDist2D(pos, from, wp.p) > 10 then
+                    replans += 1
+                    if replans >= 7 then return finish("fail", "Saiu da rota") end
+                    replan(feetV, wp.s or 1, "fora da rota")
+                    return
+                end
+            end
+        end
+
+        if tempJump and grounded and now - lastJump > 0.3 then restoreJH() end
+
+        -- guiagem no ar: acerta velocidade e direção para pousar no ponto exato
+        if air then
+            local gv = Workspace.Gravity
+            local tl = wp.land
+            local disc = vel.Y * vel.Y + 2 * gv * (feetV.Y - tl.Y)
+            if disc >= 0 then
+                local tt = (vel.Y + math.sqrt(disc)) / gv
+                if tt > 0.05 and dist < 60 then
+                    local vreq = math.clamp(dist / tt, 0, P.WalkRun + 4)
+                    airSp = vreq
+                    local cur = Vector3.new(vel.X, 0, vel.Z)
+                    local nv = cur:Lerp(dir * vreq, 0.35)
+                    hrp.AssemblyLinearVelocity = Vector3.new(nv.X, vel.Y, nv.Z)
+                else
+                    airSp = 6
+                end
+            end
+        end
+
+        -- desacelera ao se aproximar do fim do trecho (no chão e no ar)
+        local sp = P.WalkRun
+        if air then
+            sp = airSp or math.clamp((dist - 1) * 5, 9, P.WalkRun)
+        elseif kind == "jump" then
+            if jumpSp then sp = jumpSp end
+        elseif wp.e then
+            sp = math.clamp((dist - 1) * 3, 9, P.WalkRun)
+        end
+        if brake then sp = P.WalkNormal end
+        if hum.WalkSpeed ~= sp then hum.WalkSpeed = sp end
+
+        -- não correr para fora da plataforma: para na borda
+        if grounded and not brake and (kind == "walk" or kind == "hop") and not (tgt.Y < feetV.Y - 1.5) then
+            local look = math.max(1.6, spd * 0.09)
+            local gr = Workspace:Raycast(feetV + dir * look + Vector3.new(0, 1.5, 0), Vector3.new(0, -4, 0), W.rp)
+            if not gr or W.dangerSet[gr.Instance] then brake, hold = true, true end
+        end
+        if brake and grounded and spd > 4 then
+            hrp.AssemblyLinearVelocity = Vector3.new(vel.X * 0.4, vel.Y, vel.Z * 0.4)
+        end
+
+        if hold or brake then
+            hum:Move(Vector3.zero, false)
+        else
+            hum:Move(dir, false)
+            local flat = Vector3.new(dir.X, 0, dir.Z)
+            if flat.Magnitude > 0.1 then
+                local ang = math.acos(math.clamp(hrp.CFrame.LookVector:Dot(flat.Unit), -1, 1))
+                if ang > 0.35 then hrp.CFrame = hrp.CFrame:Lerp(CFrame.lookAt(pos, pos + flat), 0.3) end
+            end
+        end
+    end
+
+    pcall(function() RunService:UnbindFromRenderStep("SolaraHubRun") end)
+    RunService:BindToRenderStep("SolaraHubRun", Enum.RenderPriority.Last.Value, function()
+        if finished then return end
+        local ok, err = pcall(step)
+        if not ok then
+            warn("[Solara Hub] " .. tostring(err))
+            finish("fail", "Erro interno: " .. tostring(err))
+        end
+    end)
+    while not finished do task.wait(0.05) end
+    pcall(function() RunService:UnbindFromRenderStep("SolaraHubRun") end)
+
+    local _, h2 = getChar()
+    h2 = h2 or hum
+    pcall(function()
+        h2:Move(Vector3.zero, false)
+        h2.WalkSpeed = (orig.ws >= P.WalkRun) and P.WalkNormal or orig.ws
+        h2.JumpPower, h2.JumpHeight = orig.jp, orig.jh
+        h2.MaxSlopeAngle, h2.AutoRotate = orig.slope, orig.auto
+    end)
+    if Run.controls then pcall(function() Run.controls:Enable() end); Run.controls = nil end
+    return result, reason, lastSeg
+end
+
+------------------------------------------------------------------------------------------
+-- CONTROLE DE EXECUÇÃO (UI)
+------------------------------------------------------------------------------------------
+stopRun = function()
+    Run.token += 1
+    Run.active = false
+    pcall(function() RunService:UnbindFromRenderStep("SolaraHubRun") end)
+    if Run.controls then pcall(function() Run.controls:Enable() end); Run.controls = nil end
+    clearViz()
+end
+
+startRun = function(name)
+    local data = Parkours[name]
+    if not data then return end
+    stopRun()
+    if Editor.active then Editor.close() end
+    local parts = resolveParts(data)
+    if #parts.parkour == 0 then toast("Marque ao menos uma part Parkour") return end
+    local char, hum = getChar()
+    if not char then toast("Personagem indisponível") return end
+
+    Run.token += 1
+    local token = Run.token
+    Run.active, Run.data, Run.plan = true, data, nil
+    RunTitle.Text = data.name
+    RunStatus.Text = "Gerando trajetória..."
+    RunSub.Text = ""
+    BarFill.Size = UDim2.fromScale(0, 1)
+    BtnSave.SetEnabled(false)
+    BtnStop.SetEnabled(true)
+    navigate("Run", 1)
+
+    task.spawn(function()
+        local okAll, errAll = pcall(function()
+            hum.JumpPower, hum.JumpHeight = CFG.Player.JumpPower, CFG.Player.JumpHeight
+            Hmax = hum.UseJumpPower and (hum.JumpPower ^ 2) / (2 * Workspace.Gravity) or hum.JumpHeight
+
+            local W = buildWorld(parts)
+            Run.world = W
+            local plan, fromFile = nil, false
+            if type(data.plan) == "table" and data.plan.w and #data.plan.w > 0 then
+                local ok, p = pcall(decodePlan, data.plan)
+                if ok then plan, fromFile = p, true end
+            end
+            if plan then
+                RunStatus.Text = "Trajetória salva carregada."
+                local _, h, r = getChar()
+                if h and plan.t[1] then
+                    local feet = r.Position - Vector3.new(0, footOffset(h, r), 0)
+                    if Vector3.new(feet.X - plan.start.X, 0, feet.Z - plan.start.Z).Magnitude > 5 then
+                        RunStatus.Text = "Posição inicial diferente: recalculando o primeiro trecho..."
+                        local nw = planSegmen
