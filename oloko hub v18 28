@@ -1,0 +1,3105 @@
+--==================================================
+-- HAVAN HUB V4.9
+-- Roblox LocalScript / Mobile + PC
+-- Créditos: Suesa (Interface, Script, Animações)
+--==================================================
+
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local Lighting = game:GetService("Lighting")
+local RunService = game:GetService("RunService")
+local TextChatService = game:GetService("TextChatService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Player = Players.LocalPlayer
+local PlayerGui = Player:WaitForChild("PlayerGui")
+
+--==================================================
+-- CONFIG
+--==================================================
+
+local GUI_NAME = "HavanHubUI"
+local ICON_FOLDER = "HavanHubAssets_v44"
+
+local CurrentTheme = "Dark"
+local ActiveTab = "Home"
+
+local MenuWidth = 540
+local MenuHeight = 360
+local SidebarWidth = 124
+
+local Minimized = false
+local Transitioning = false
+local ThemeAnimating = false
+
+local LoadingStartedAt = os.clock()
+local LoadingFinishRequested = false
+local LoadingFinished = false
+
+local AutoRunning = false
+local AutoRunId = 0
+
+local PrefixWithSpace = true
+local JumpEnabled = true
+local CurrentMessage = "ZERO !"
+
+local Feature = {
+    charRunning = false,
+    charRunId = 0,
+    visualAlive = true,
+    skins = {}
+}
+
+Feature.Safe = function(name,fn)
+    local ok,err = pcall(fn)
+    if not ok then
+        warn("[Havan Hub] Erro em "..name..": "..tostring(err))
+    end
+end
+
+-- Delay mínimo entre mensagens no chat.
+local MinChatDelay = 0.1
+
+--==================================================
+-- CLEANUP (execução anterior)
+--==================================================
+
+local Env = (type(getgenv) == "function" and getgenv()) or _G
+
+if type(Env.HavanHubCleanup) == "function" then
+    pcall(Env.HavanHubCleanup)
+end
+
+local oldGui = PlayerGui:FindFirstChild(GUI_NAME)
+if oldGui then oldGui:Destroy() end
+
+local oldBlur = Lighting:FindFirstChild("HavanHubLoadingBlur")
+if oldBlur then oldBlur:Destroy() end
+
+--==================================================
+-- THEMES
+--==================================================
+
+local Themes = {
+    Dark = {
+        Panel = Color3.fromRGB(13,13,13),
+        Top = Color3.fromRGB(18,18,18),
+        Sidebar = Color3.fromRGB(10,10,10),
+        Surface = Color3.fromRGB(25,25,25),
+        Selected = Color3.fromRGB(39,39,39),
+        Stroke = Color3.fromRGB(67,67,67),
+        Text = Color3.fromRGB(245,245,245),
+        Muted = Color3.fromRGB(145,145,145)
+    },
+    Light = {
+        Panel = Color3.fromRGB(247,247,247),
+        Top = Color3.fromRGB(255,255,255),
+        Sidebar = Color3.fromRGB(237,237,237),
+        Surface = Color3.fromRGB(224,224,224),
+        Selected = Color3.fromRGB(210,210,210),
+        Stroke = Color3.fromRGB(185,185,185),
+        Text = Color3.fromRGB(20,20,20),
+        Muted = Color3.fromRGB(105,105,105)
+    }
+}
+
+--==================================================
+-- ICONS
+--==================================================
+
+local IconDefinitions = {
+    home = {"action","home","⌂"},
+    park = {"av","play_arrow","▶"},
+    chat = {"communication","chat","▤"},
+    combat = {"hardware","security","◆"},
+    visual = {"action","visibility","◎"},
+    spoofer = {"action","star","★"},
+    settings = {"action","settings","S"},
+    close = {"navigation","close","×"},
+    minimize = {"content","remove","−"},
+    theme = {"image","brightness_6","◐"}
+}
+
+local LoadedIcons = {}
+local IconInstances = {}
+local Connections = {}
+
+local function Connect(signal,callback)
+    local connection = signal:Connect(callback)
+    table.insert(Connections,connection)
+    return connection
+end
+
+local function Create(className,parent,properties)
+    local object = Instance.new(className)
+    for property,value in pairs(properties or {}) do
+        object[property] = value
+    end
+    object.Parent = parent
+    return object
+end
+
+local function Corner(object,radius)
+    return Create("UICorner",object,{CornerRadius = UDim.new(0,radius)})
+end
+
+local function Stroke(object,color)
+    return Create("UIStroke",object,{
+        Color = color,
+        Thickness = 1,
+        Transparency = 0.2,
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    })
+end
+
+local function Animate(object,properties,duration,style)
+    local tween = TweenService:Create(
+        object,
+        TweenInfo.new(duration or 0.2,style or Enum.EasingStyle.Quart,Enum.EasingDirection.Out),
+        properties
+    )
+    tween:Play()
+    return tween
+end
+
+local function CreateIcon(parent,key,position,size)
+    local definition = IconDefinitions[key]
+
+    local holder = Create("Frame",parent,{
+        Name = key.."IconHolder",
+        Position = position,
+        Size = size,
+        BackgroundTransparency = 1
+    })
+
+    local image = Create("ImageLabel",holder,{
+        Size = UDim2.fromScale(1,1),
+        BackgroundTransparency = 1,
+        Image = "",
+        ScaleType = Enum.ScaleType.Fit,
+        Visible = false
+    })
+
+    local fallback = Create("TextLabel",holder,{
+        Size = UDim2.fromScale(1,1),
+        BackgroundTransparency = 1,
+        Text = definition and definition[3] or "?",
+        TextColor3 = Themes[CurrentTheme].Text,
+        TextSize = key == "spoofer" and 19 or 17,
+        Font = Enum.Font.GothamBold,
+        Active = false
+    })
+
+    local parts
+
+    if key == "combat" then
+        fallback.Visible = false
+        local muted = Themes[CurrentTheme].Muted
+
+        local body = Create("Frame",holder,{
+            Position = UDim2.fromScale(0.17,0.08),
+            Size = UDim2.fromScale(0.66,0.42),
+            BackgroundColor3 = muted,
+            BorderSizePixel = 0,
+            Active = false
+        })
+        Corner(body,2)
+
+        local tip = Create("Frame",holder,{
+            AnchorPoint = Vector2.new(0.5,0.5),
+            Position = UDim2.fromScale(0.5,0.5),
+            Size = UDim2.fromScale(0.467,0.467),
+            Rotation = 45,
+            BackgroundColor3 = muted,
+            BorderSizePixel = 0,
+            Active = false
+        })
+        Corner(tip,2)
+
+        parts = {body,tip}
+    end
+
+    IconInstances[holder] = {image = image,fallback = fallback,key = key,parts = parts}
+    return holder
+end
+
+local function SetIconColor(holder,color)
+    local info = IconInstances[holder]
+    if not info then return end
+
+    info.image.ImageColor3 = color
+    info.fallback.TextColor3 = color
+
+    if info.parts then
+        for _,part in ipairs(info.parts) do
+            part.BackgroundColor3 = color
+        end
+    end
+end
+
+local AssetFunction
+if type(getcustomasset) == "function" then
+    AssetFunction = getcustomasset
+elseif type(getsynasset) == "function" then
+    AssetFunction = getsynasset
+end
+
+if type(makefolder) == "function" then
+    pcall(makefolder,ICON_FOLDER)
+end
+
+local function GetHttp(url)
+    local success,result = pcall(function()
+        return game:HttpGet(url)
+    end)
+    if success and type(result) == "string" then
+        return result
+    end
+
+    if type(request) == "function" then
+        local ok,response = pcall(function()
+            return request({Url = url,Method = "GET"})
+        end)
+        if ok and response and type(response.Body) == "string" then
+            return response.Body
+        end
+    end
+
+    return nil
+end
+
+local function LoadIcon(key)
+    if not AssetFunction or type(writefile) ~= "function" then
+        return nil
+    end
+
+    local definition = IconDefinitions[key]
+    if not definition then return nil end
+
+    local path = ICON_FOLDER.."/"..key..".png"
+
+    local cached,asset = pcall(function()
+        return AssetFunction(path)
+    end)
+    if cached and type(asset) == "string" then
+        return asset
+    end
+
+    local data = GetHttp(
+        "https://cdn.jsdelivr.net/npm/material-design-icons@3.0.1/"
+        ..definition[1].."/1x_web/ic_"..definition[2].."_white_24dp.png"
+    )
+    if not data or #data < 50 then return nil end
+
+    local saved = pcall(function()
+        writefile(path,data)
+    end)
+    if not saved then return nil end
+
+    local ok,result = pcall(function()
+        return AssetFunction(path)
+    end)
+    if ok and type(result) == "string" then
+        return result
+    end
+
+    return nil
+end
+
+local function ApplyLoadedIcon(key,asset)
+    LoadedIcons[key] = asset
+
+    for holder,info in pairs(IconInstances) do
+        if info.key == key and holder.Parent and key ~= "spoofer" and key ~= "combat" then
+            info.image.Image = asset
+            info.image.Visible = true
+            info.fallback.Visible = false
+        end
+    end
+end
+
+--==================================================
+-- SCREEN GUI E CARREGAMENTO
+--==================================================
+
+local ScreenGui = Create("ScreenGui",PlayerGui,{
+    Name = GUI_NAME,
+    ResetOnSpawn = false,
+    IgnoreGuiInset = true,
+    DisplayOrder = 9999,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+})
+
+local LoadingBlur = Create("BlurEffect",Lighting,{
+    Name = "HavanHubLoadingBlur",
+    Size = 0,
+    Enabled = true
+})
+
+Animate(LoadingBlur,{Size = 20},0.45)
+
+local LoadingOverlay = Create("Frame",ScreenGui,{
+    Name = "LoadingOverlay",
+    Size = UDim2.fromScale(1,1),
+    BackgroundColor3 = Color3.new(0,0,0),
+    BackgroundTransparency = 0.35,
+    BorderSizePixel = 0,
+    ZIndex = 100
+})
+
+local LoadingCard = Create("Frame",LoadingOverlay,{
+    AnchorPoint = Vector2.new(0.5,0.5),
+    Position = UDim2.fromScale(0.5,0.5),
+    Size = UDim2.fromOffset(285,165),
+    BackgroundColor3 = Color3.fromRGB(15,15,15),
+    BorderSizePixel = 0,
+    ZIndex = 101
+})
+Corner(LoadingCard,21)
+local LoadingStroke = Stroke(LoadingCard,Color3.fromRGB(65,65,65))
+
+local LoadingLogo = Create("Frame",LoadingCard,{
+    Position = UDim2.new(1,-53,0,18),
+    Size = UDim2.fromOffset(35,35),
+    BackgroundColor3 = Color3.fromRGB(32,32,32),
+    BorderSizePixel = 0,
+    ZIndex = 102
+})
+Corner(LoadingLogo,11)
+Stroke(LoadingLogo,Color3.fromRGB(90,90,90))
+
+Create("TextLabel",LoadingLogo,{
+    Size = UDim2.fromScale(1,1),
+    BackgroundTransparency = 1,
+    Text = "H",
+    TextColor3 = Color3.new(1,1,1),
+    TextSize = 22,
+    Font = Enum.Font.GothamBold,
+    ZIndex = 103
+})
+
+local LoadingTitle = Create("TextLabel",LoadingCard,{
+    Position = UDim2.fromOffset(20,20),
+    Size = UDim2.new(1,-85,0,26),
+    BackgroundTransparency = 1,
+    Text = "Havan Hub",
+    TextColor3 = Color3.fromRGB(245,245,245),
+    TextSize = 18,
+    Font = Enum.Font.GothamBold,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    ZIndex = 102
+})
+
+local LoadingDescription = Create("TextLabel",LoadingCard,{
+    Position = UDim2.fromOffset(20,55),
+    Size = UDim2.new(1,-70,0,28),
+    BackgroundTransparency = 1,
+    Text = "Preparando interface...",
+    TextColor3 = Color3.fromRGB(145,145,145),
+    TextSize = 10,
+    Font = Enum.Font.Gotham,
+    TextWrapped = true,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    ZIndex = 102
+})
+
+local Spinner = Create("Frame",LoadingCard,{
+    Position = UDim2.new(1,-45,0,65),
+    Size = UDim2.fromOffset(17,17),
+    BackgroundTransparency = 1,
+    ZIndex = 102
+})
+Corner(Spinner,50)
+Stroke(Spinner,Color3.fromRGB(200,200,200))
+
+local SpinnerDot = Create("Frame",Spinner,{
+    AnchorPoint = Vector2.new(0.5,0),
+    Position = UDim2.new(0.5,0,0,-2),
+    Size = UDim2.fromOffset(5,5),
+    BackgroundColor3 = Color3.new(1,1,1),
+    BorderSizePixel = 0,
+    ZIndex = 103
+})
+Corner(SpinnerDot,5)
+
+local SpinnerAnimation = TweenService:Create(
+    Spinner,
+    TweenInfo.new(0.8,Enum.EasingStyle.Linear,Enum.EasingDirection.InOut,-1),
+    {Rotation = 360}
+)
+SpinnerAnimation:Play()
+
+local ProgressBackground = Create("Frame",LoadingCard,{
+    Position = UDim2.fromOffset(20,125),
+    Size = UDim2.new(1,-40,0,5),
+    BackgroundColor3 = Color3.fromRGB(40,40,40),
+    BorderSizePixel = 0,
+    ZIndex = 102
+})
+Corner(ProgressBackground,8)
+
+local ProgressFill = Create("Frame",ProgressBackground,{
+    Size = UDim2.fromScale(0,1),
+    BackgroundColor3 = Color3.fromRGB(240,240,240),
+    BorderSizePixel = 0,
+    ZIndex = 103
+})
+Corner(ProgressFill,8)
+
+local LoadingPercentage = Create("TextLabel",LoadingCard,{
+    Position = UDim2.fromOffset(20,136),
+    Size = UDim2.new(1,-40,0,20),
+    BackgroundTransparency = 1,
+    Text = "0%",
+    TextColor3 = Color3.fromRGB(150,150,150),
+    TextSize = 10,
+    Font = Enum.Font.Gotham,
+    TextXAlignment = Enum.TextXAlignment.Right,
+    ZIndex = 102
+})
+
+--==================================================
+-- MAIN MENU
+--==================================================
+
+local Main = Create("Frame",ScreenGui,{
+    Name = "Main",
+    AnchorPoint = Vector2.new(0.5,0.5),
+    Position = UDim2.fromScale(0.5,0.5),
+    Size = UDim2.fromOffset(MenuWidth,MenuHeight),
+    BackgroundColor3 = Themes.Dark.Panel,
+    BorderSizePixel = 0,
+    ClipsDescendants = true,
+    Visible = false
+})
+Corner(Main,20)
+local MainStroke = Stroke(Main,Themes.Dark.Stroke)
+local MainScale = Create("UIScale",Main,{Scale = 0.85})
+
+-- Segurança: abre o menu mesmo se algo falhar mais abaixo.
+task.delay(10,function()
+    if LoadingFinished then return end
+    LoadingFinished = true
+    LoadingFinishRequested = true
+    warn("[Havan Hub] O carregamento demorou; abrindo a interface.")
+    pcall(function()
+        Main.Visible = true
+        MainScale.Scale = 1
+    end)
+    pcall(function() LoadingBlur:Destroy() end)
+    pcall(function() LoadingOverlay:Destroy() end)
+end)
+
+--==================================================
+-- TOPBAR
+--==================================================
+
+local Topbar = Create("Frame",Main,{
+    Size = UDim2.new(1,0,0,45),
+    BackgroundColor3 = Themes.Dark.Top,
+    BorderSizePixel = 0,
+    ZIndex = 2
+})
+Corner(Topbar,20)
+
+local TopbarFill = Create("Frame",Topbar,{
+    Position = UDim2.fromOffset(0,20),
+    Size = UDim2.new(1,0,0,25),
+    BackgroundColor3 = Themes.Dark.Top,
+    BorderSizePixel = 0,
+    ZIndex = 2
+})
+
+local DragHandle = Create("Frame",Topbar,{
+    Name = "DragHandle",
+    Size = UDim2.new(1,-105,1,0),
+    BackgroundTransparency = 1,
+    Active = true,
+    ZIndex = 4
+})
+
+local TitleLabel = Create("TextLabel",DragHandle,{
+    Position = UDim2.fromOffset(16,0),
+    Size = UDim2.new(1,-16,1,0),
+    BackgroundTransparency = 1,
+    Text = "Havan Hub",
+    TextColor3 = Themes.Dark.Text,
+    TextSize = 16,
+    Font = Enum.Font.GothamBold,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    Active = false,
+    ZIndex = 5
+})
+
+local TopDivider = Create("Frame",Main,{
+    Position = UDim2.fromOffset(0,45),
+    Size = UDim2.new(1,0,0,1),
+    BackgroundColor3 = Themes.Dark.Stroke,
+    BorderSizePixel = 0
+})
+
+local Controls = Create("Frame",Topbar,{
+    AnchorPoint = Vector2.new(1,0.5),
+    Position = UDim2.new(1,-10,0.5,0),
+    Size = UDim2.fromOffset(66,30),
+    BackgroundTransparency = 1,
+    ZIndex = 6
+})
+
+local MinimizeButton = Create("TextButton",Controls,{
+    Size = UDim2.fromOffset(30,30),
+    BackgroundColor3 = Themes.Dark.Surface,
+    BorderSizePixel = 0,
+    Text = "",
+    AutoButtonColor = false,
+    ZIndex = 7
+})
+Corner(MinimizeButton,9)
+local MinimizeIcon = CreateIcon(MinimizeButton,"minimize",UDim2.fromScale(0.2,0.2),UDim2.fromScale(0.6,0.6))
+
+local CloseButton = Create("TextButton",Controls,{
+    Position = UDim2.fromOffset(36,0),
+    Size = UDim2.fromOffset(30,30),
+    BackgroundColor3 = Themes.Dark.Surface,
+    BorderSizePixel = 0,
+    Text = "",
+    AutoButtonColor = false,
+    ZIndex = 7
+})
+Corner(CloseButton,9)
+local CloseIcon = CreateIcon(CloseButton,"close",UDim2.fromScale(0.2,0.2),UDim2.fromScale(0.6,0.6))
+
+--==================================================
+-- BODY, SIDEBAR E PÁGINA
+--==================================================
+
+local Body = Create("Frame",Main,{
+    Position = UDim2.fromOffset(0,46),
+    Size = UDim2.new(1,0,1,-46),
+    BackgroundTransparency = 1
+})
+
+local Sidebar = Create("Frame",Body,{
+    Name = "Sidebar",
+    Size = UDim2.new(0,SidebarWidth,1,0),
+    BackgroundColor3 = Themes.Dark.Sidebar,
+    BorderSizePixel = 0
+})
+Corner(Sidebar,20)
+
+local SidebarPatches = {}
+
+local function CreatePatch(name,position)
+    local patch = Create("Frame",Sidebar,{
+        Name = name,
+        Position = position,
+        Size = UDim2.fromOffset(20,20),
+        BackgroundColor3 = Themes.Dark.Sidebar,
+        BorderSizePixel = 0,
+        ZIndex = 3
+    })
+    table.insert(SidebarPatches,patch)
+end
+
+CreatePatch("TopLeft",UDim2.fromOffset(0,0))
+CreatePatch("TopRight",UDim2.new(1,-20,0,0))
+CreatePatch("BottomRight",UDim2.new(1,-20,1,-20))
+
+local SidebarDivider = Create("Frame",Body,{
+    Position = UDim2.fromOffset(SidebarWidth,0),
+    Size = UDim2.new(0,1,1,0),
+    BackgroundColor3 = Themes.Dark.Stroke,
+    BorderSizePixel = 0
+})
+
+local TabContainer = Create("ScrollingFrame",Sidebar,{
+    Name = "Tabs",
+    Position = UDim2.fromOffset(8,10),
+    Size = UDim2.new(1,-16,1,-20),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    ScrollBarThickness = 2,
+    ScrollBarImageColor3 = Themes.Dark.Muted,
+    CanvasSize = UDim2.new(),
+    AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    ScrollingDirection = Enum.ScrollingDirection.Y,
+    ZIndex = 4
+})
+
+Create("UIPadding",TabContainer,{PaddingTop = UDim.new(0,2),PaddingBottom = UDim.new(0,3)})
+Create("UIListLayout",TabContainer,{Padding = UDim.new(0,5),SortOrder = Enum.SortOrder.LayoutOrder})
+
+local Page = Create("Frame",Body,{
+    Name = "Page",
+    Position = UDim2.fromOffset(SidebarWidth+1,0),
+    Size = UDim2.new(1,-SidebarWidth-1,1,0),
+    BackgroundTransparency = 1
+})
+
+Create("UIPadding",Page,{
+    PaddingTop = UDim.new(0,16),
+    PaddingLeft = UDim.new(0,15),
+    PaddingRight = UDim.new(0,13)
+})
+
+local PageTitle = Create("TextLabel",Page,{
+    Size = UDim2.new(1,0,0,25),
+    BackgroundTransparency = 1,
+    Text = "Home",
+    TextColor3 = Themes.Dark.Text,
+    TextSize = 17,
+    Font = Enum.Font.GothamBold,
+    TextXAlignment = Enum.TextXAlignment.Left
+})
+
+local PageMessage = Create("TextLabel",Page,{
+    Name = "PageMessage",
+    Position = UDim2.fromOffset(0,48),
+    Size = UDim2.new(1,-10,0,120),
+    BackgroundTransparency = 1,
+    Text = "Bem-vindo ao Havan Hub.",
+    TextColor3 = Themes.Dark.Muted,
+    TextSize = 11,
+    Font = Enum.Font.Gotham,
+    TextWrapped = true,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    TextYAlignment = Enum.TextYAlignment.Top
+})
+
+-- Painel com rolagem usado pelas abas
+Feature.NewPanel = function(name)
+    local panel = Create("ScrollingFrame",Page,{
+        Name = name,
+        Position = UDim2.fromOffset(0,48),
+        Size = UDim2.new(1,0,1,-52),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        ScrollBarThickness = 3,
+        ScrollBarImageColor3 = Themes.Dark.Muted,
+        CanvasSize = UDim2.new(),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        ScrollingDirection = Enum.ScrollingDirection.Y,
+        Visible = false
+    })
+    Create("UIPadding",panel,{
+        PaddingTop = UDim.new(0,2),
+        PaddingBottom = UDim.new(0,10),
+        PaddingLeft = UDim.new(0,2),
+        PaddingRight = UDim.new(0,4)
+    })
+    Create("UIListLayout",panel,{Padding = UDim.new(0,6),SortOrder = Enum.SortOrder.LayoutOrder})
+    return panel
+end
+
+local ChatPanel = Feature.NewPanel("ChatPanel")
+
+--==================================================
+-- CHAT UI
+--==================================================
+
+local ChatRows = {}
+local ChatToggles = {}
+local UpdatePreview
+
+local function CreateInputRow(name,value,order)
+    local row = Create("Frame",ChatPanel,{
+        Name = name.."Row",
+        Size = UDim2.new(1,0,0,36),
+        BackgroundColor3 = Themes.Dark.Surface,
+        BorderSizePixel = 0,
+        LayoutOrder = order
+    })
+    Corner(row,8)
+
+    local label = Create("TextLabel",row,{
+        Position = UDim2.fromOffset(9,0),
+        Size = UDim2.new(0.44,-8,1,0),
+        BackgroundTransparency = 1,
+        Text = name,
+        TextColor3 = Themes.Dark.Text,
+        TextSize = 10,
+        Font = Enum.Font.GothamMedium,
+        TextXAlignment = Enum.TextXAlignment.Left
+    })
+
+    local box = Create("TextBox",row,{
+        Position = UDim2.new(0.45,0,0,4),
+        Size = UDim2.new(0.53,-5,1,-8),
+        BackgroundColor3 = Themes.Dark.Selected,
+        BorderSizePixel = 0,
+        Text = tostring(value),
+        PlaceholderText = "Digite...",
+        PlaceholderColor3 = Themes.Dark.Muted,
+        TextColor3 = Themes.Dark.Text,
+        TextSize = 11,
+        Font = Enum.Font.Gotham,
+        ClearTextOnFocus = false
+    })
+    Corner(box,6)
+
+    ChatRows[name] = {row = row,label = label,box = box}
+    return box
+end
+
+local function CreateSwitch(parent,name,default,order,onChange)
+    local row = Create("Frame",parent,{
+        Name = name.."ToggleRow",
+        Size = UDim2.new(1,0,0,35),
+        BackgroundColor3 = Themes.Dark.Surface,
+        BorderSizePixel = 0,
+        LayoutOrder = order
+    })
+    Corner(row,8)
+
+    local label = Create("TextLabel",row,{
+        Position = UDim2.fromOffset(9,0),
+        Size = UDim2.new(1,-75,1,0),
+        BackgroundTransparency = 1,
+        Text = name,
+        TextColor3 = Themes.Dark.Text,
+        TextSize = 10,
+        Font = Enum.Font.GothamMedium,
+        TextXAlignment = Enum.TextXAlignment.Left
+    })
+
+    local button = Create("TextButton",row,{
+        AnchorPoint = Vector2.new(1,0.5),
+        Position = UDim2.new(1,-7,0.5,0),
+        Size = UDim2.fromOffset(53,25),
+        BackgroundColor3 = default and Themes.Dark.Selected or Themes.Dark.Sidebar,
+        BorderSizePixel = 0,
+        Text = default and "SIM" or "NÃO",
+        TextColor3 = default and Themes.Dark.Text or Themes.Dark.Muted,
+        TextSize = 10,
+        Font = Enum.Font.GothamBold,
+        AutoButtonColor = false
+    })
+    Corner(button,7)
+
+    local state = {enabled = default,button = button,label = label,row = row}
+    ChatToggles[name] = state
+
+    button.Activated:Connect(function()
+        state.enabled = not state.enabled
+        button.Text = state.enabled and "SIM" or "NÃO"
+        local theme = Themes[CurrentTheme]
+        Animate(button,{
+            BackgroundColor3 = state.enabled and theme.Selected or theme.Sidebar,
+            TextColor3 = state.enabled and theme.Text or theme.Muted
+        },0.15)
+        if onChange then
+            onChange(state.enabled)
+        end
+    end)
+
+    return state
+end
+
+local AutoButton = Create("TextButton",ChatPanel,{
+    Name = "AutoJJsButton",
+    Size = UDim2.new(1,0,0,38),
+    BackgroundColor3 = Themes.Dark.Selected,
+    BorderSizePixel = 0,
+    Text = "Auto JJs",
+    TextColor3 = Themes.Dark.Text,
+    TextSize = 12,
+    Font = Enum.Font.GothamBold,
+    AutoButtonColor = false,
+    LayoutOrder = 1
+})
+Corner(AutoButton,9)
+local AutoButtonStroke = Stroke(AutoButton,Themes.Dark.Stroke)
+
+local StartBox = CreateInputRow("Número inicial",0,2)
+local EndBox = CreateInputRow("Número final",10,3)
+local PrefixBox = CreateInputRow("Prefixo","!",4)
+local DelayBox = CreateInputRow("Delay (segundos)",1,5)
+
+CreateSwitch(ChatPanel,"Prefixo com espaço",true,6,function(enabled)
+    PrefixWithSpace = enabled
+    if UpdatePreview then
+        UpdatePreview()
+    end
+end)
+
+CreateSwitch(ChatPanel,"Pular",true,7,function(enabled)
+    JumpEnabled = enabled
+end)
+
+local PreviewCard = Create("Frame",ChatPanel,{
+    Name = "PreviewCard",
+    Size = UDim2.new(1,0,0,62),
+    BackgroundColor3 = Themes.Dark.Surface,
+    BorderSizePixel = 0,
+    LayoutOrder = 8
+})
+Corner(PreviewCard,9)
+
+local PreviewTitle = Create("TextLabel",PreviewCard,{
+    Position = UDim2.fromOffset(9,6),
+    Size = UDim2.new(1,-18,0,15),
+    BackgroundTransparency = 1,
+    Text = "Prévia da mensagem",
+    TextColor3 = Themes.Dark.Muted,
+    TextSize = 9,
+    Font = Enum.Font.GothamMedium,
+    TextXAlignment = Enum.TextXAlignment.Left
+})
+
+local PreviewMessage = Create("TextLabel",PreviewCard,{
+    Position = UDim2.fromOffset(9,23),
+    Size = UDim2.new(1,-18,0,30),
+    BackgroundTransparency = 1,
+    Text = CurrentMessage,
+    TextColor3 = Themes.Dark.Text,
+    TextSize = 14,
+    Font = Enum.Font.GothamBold,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    TextTruncate = Enum.TextTruncate.AtEnd
+})
+
+local CopyButton = Create("TextButton",ChatPanel,{
+    Name = "CopyMessage",
+    Size = UDim2.new(1,0,0,34),
+    BackgroundColor3 = Themes.Dark.Selected,
+    BorderSizePixel = 0,
+    Text = "Copiar mensagem",
+    TextColor3 = Themes.Dark.Text,
+    TextSize = 10,
+    Font = Enum.Font.GothamSemibold,
+    AutoButtonColor = false,
+    LayoutOrder = 9
+})
+Corner(CopyButton,8)
+
+local ChatStatus = Create("TextLabel",ChatPanel,{
+    Name = "ChatStatus",
+    Size = UDim2.new(1,0,0,30),
+    BackgroundTransparency = 1,
+    Text = "Pronto para iniciar.",
+    TextColor3 = Themes.Dark.Muted,
+    TextSize = 9,
+    Font = Enum.Font.Gotham,
+    TextWrapped = true,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    LayoutOrder = 17
+})
+
+--==================================================
+-- VISUAL (Patente / Divisão / Nome)
+--==================================================
+
+local VisualPanel = Feature.NewPanel("VisualPanel")
+local VisualCards = {}
+local ApplyButton
+local ApplyButtonStroke
+local VisualStatus
+
+Feature.Safe("Visual",function()
+
+    local VisualTargets = {
+        {title = "Patente",billboard = "Patente"},
+        {title = "Divisão",billboard = "Divisão"},
+        {title = "Nome",billboard = "Nome"}
+    }
+
+    local Overrides = {}
+    local Originals = setmetatable({},{__mode = "k"})
+    local Hooks = setmetatable({},{__mode = "k"})
+
+    local function NormalizeName(name)
+        name = string.lower(name)
+        name = string.gsub(name,"ã","a")
+        name = string.gsub(name,"Ã","a")
+        name = string.gsub(name,"%s+","")
+        return name
+    end
+
+    local function CollectLabels(billboard,labels)
+        for _,child in ipairs(billboard:GetDescendants()) do
+            if child:IsA("TextLabel") or child:IsA("TextButton") then
+                table.insert(labels,child)
+            end
+        end
+    end
+
+    local function FindLabels(billboardName)
+        local character = Player.Character
+        if not character then
+            return nil,0
+        end
+
+        local wanted = NormalizeName(billboardName)
+        local labels = {}
+        local billboards = 0
+        local seen = {}
+
+        local function Check(object)
+            if object:IsA("BillboardGui") and not seen[object]
+                and NormalizeName(object.Name) == wanted then
+                seen[object] = true
+                billboards += 1
+                CollectLabels(object,labels)
+            end
+        end
+
+        for _,object in ipairs(character:GetDescendants()) do
+            Check(object)
+        end
+
+        if billboards == 0 then
+            for _,object in ipairs(PlayerGui:GetDescendants()) do
+                if object:IsA("BillboardGui") and object.Adornee
+                    and object.Adornee:IsDescendantOf(character) then
+                    Check(object)
+                end
+            end
+        end
+
+        return labels,billboards
+    end
+
+    local function ReadCardColor(card)
+        local values = {}
+        local anyFilled = false
+
+        for index,channelBox in ipairs(card.rgb) do
+            if channelBox.Text ~= "" then
+                anyFilled = true
+            end
+            values[index] = math.clamp(tonumber(channelBox.Text) or 0,0,255)
+        end
+
+        if not anyFilled then
+            return nil
+        end
+
+        return Color3.fromRGB(values[1],values[2],values[3])
+    end
+
+    local function ApplyToLabel(label,override)
+        if not Originals[label] then
+            Originals[label] = {
+                text = label.Text,
+                color = label.TextColor3,
+                rich = label.RichText,
+                gradients = {}
+            }
+        end
+
+        pcall(function()
+            if override.color then
+                if label.RichText then
+                    local plain = string.gsub(label.Text,"<[^>]+>","")
+                    label.RichText = false
+                    label.Text = plain
+                end
+
+                if label.TextColor3 ~= override.color then
+                    label.TextColor3 = override.color
+                end
+
+                for _,child in ipairs(label:GetChildren()) do
+                    if child:IsA("UIGradient") and child.Enabled then
+                        table.insert(Originals[label].gradients,child)
+                        child.Enabled = false
+                    end
+                end
+            end
+
+            if override.text ~= "" and label.Text ~= override.text then
+                label.Text = override.text
+            end
+        end)
+    end
+
+    local function RestoreLabel(label)
+        if Hooks[label] then
+            for _,connection in ipairs(Hooks[label]) do
+                pcall(function() connection:Disconnect() end)
+            end
+            Hooks[label] = nil
+        end
+
+        local original = Originals[label]
+        if original then
+            pcall(function()
+                label.RichText = original.rich
+                label.Text = original.text
+                label.TextColor3 = original.color
+                for _,gradient in ipairs(original.gradients) do
+                    gradient.Enabled = true
+                end
+            end)
+            Originals[label] = nil
+        end
+    end
+
+    local function HookLabel(label,title)
+        if Hooks[label] then return end
+
+        local function Reapply()
+            local override = Overrides[title]
+            if override then
+                ApplyToLabel(label,override)
+            end
+        end
+
+        Hooks[label] = {
+            label:GetPropertyChangedSignal("TextColor3"):Connect(Reapply),
+            label:GetPropertyChangedSignal("Text"):Connect(Reapply)
+        }
+    end
+
+    local function CreateVisualCard(target,order)
+        local frame = Create("Frame",VisualPanel,{
+            Name = target.title.."Card",
+            Size = UDim2.new(1,0,0,76),
+            BackgroundColor3 = Themes.Dark.Surface,
+            BorderSizePixel = 0,
+            LayoutOrder = order
+        })
+        Corner(frame,8)
+
+        local title = Create("TextLabel",frame,{
+            Position = UDim2.fromOffset(9,4),
+            Size = UDim2.new(0.36,-8,0,28),
+            BackgroundTransparency = 1,
+            Text = target.title,
+            TextColor3 = Themes.Dark.Text,
+            TextSize = 10,
+            Font = Enum.Font.GothamMedium,
+            TextXAlignment = Enum.TextXAlignment.Left
+        })
+
+        local box = Create("TextBox",frame,{
+            Position = UDim2.new(0.38,0,0,4),
+            Size = UDim2.new(0.62,-9,0,28),
+            BackgroundColor3 = Themes.Dark.Selected,
+            BorderSizePixel = 0,
+            Text = "",
+            PlaceholderText = "Novo texto...",
+            PlaceholderColor3 = Themes.Dark.Muted,
+            TextColor3 = Themes.Dark.Text,
+            TextSize = 11,
+            Font = Enum.Font.Gotham,
+            ClearTextOnFocus = false
+        })
+        Corner(box,6)
+
+        local swatch = Create("Frame",frame,{
+            Position = UDim2.fromOffset(9,40),
+            Size = UDim2.fromOffset(28,28),
+            BackgroundColor3 = Themes.Dark.Selected,
+            BorderSizePixel = 0
+        })
+        Corner(swatch,6)
+        local swatchStroke = Stroke(swatch,Themes.Dark.Stroke)
+
+        local holder = Create("Frame",frame,{
+            Position = UDim2.fromOffset(46,40),
+            Size = UDim2.new(1,-55,0,28),
+            BackgroundTransparency = 1
+        })
+        Create("UIListLayout",holder,{
+            FillDirection = Enum.FillDirection.Horizontal,
+            Padding = UDim.new(0,4),
+            SortOrder = Enum.SortOrder.LayoutOrder
+        })
+
+        local card = {
+            frame = frame,
+            title = title,
+            box = box,
+            swatch = swatch,
+            swatchStroke = swatchStroke,
+            rgb = {},
+            target = target
+        }
+
+        local function Refresh()
+            swatch.BackgroundColor3 = ReadCardColor(card) or Themes[CurrentTheme].Selected
+        end
+        card.refresh = Refresh
+
+        for index,channel in ipairs({"R","G","B"}) do
+            local channelBox = Create("TextBox",holder,{
+                Name = channel,
+                Size = UDim2.new(1/3,-3,1,0),
+                BackgroundColor3 = Themes.Dark.Selected,
+                BorderSizePixel = 0,
+                Text = "",
+                PlaceholderText = channel,
+                PlaceholderColor3 = Themes.Dark.Muted,
+                TextColor3 = Themes.Dark.Text,
+                TextSize = 11,
+                Font = Enum.Font.Gotham,
+                ClearTextOnFocus = false,
+                LayoutOrder = index
+            })
+            Corner(channelBox,6)
+
+            channelBox:GetPropertyChangedSignal("Text"):Connect(function()
+                local digits = string.gsub(channelBox.Text,"%D","")
+                digits = string.sub(digits,1,3)
+                if digits ~= channelBox.Text then
+                    channelBox.Text = digits
+                    return
+                end
+                Refresh()
+            end)
+
+            channelBox.FocusLost:Connect(function()
+                if channelBox.Text ~= "" then
+                    channelBox.Text = tostring(math.clamp(tonumber(channelBox.Text) or 0,0,255))
+                end
+                Refresh()
+            end)
+
+            card.rgb[index] = channelBox
+        end
+
+        table.insert(VisualCards,card)
+        return card
+    end
+
+    for index,target in ipairs(VisualTargets) do
+        CreateVisualCard(target,index)
+    end
+
+    ApplyButton = Create("TextButton",VisualPanel,{
+        Name = "ApplyVisual",
+        Size = UDim2.new(1,0,0,36),
+        BackgroundColor3 = Themes.Dark.Selected,
+        BorderSizePixel = 0,
+        Text = "Aplicar",
+        TextColor3 = Themes.Dark.Text,
+        TextSize = 12,
+        Font = Enum.Font.GothamBold,
+        AutoButtonColor = false,
+        LayoutOrder = #VisualTargets + 1
+    })
+    Corner(ApplyButton,9)
+    ApplyButtonStroke = Stroke(ApplyButton,Themes.Dark.Stroke)
+
+    VisualStatus = Create("TextLabel",VisualPanel,{
+        Name = "VisualStatus",
+        Size = UDim2.new(1,0,0,0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+        BackgroundTransparency = 1,
+        Text = "As mudanças só aparecem para você. Toque em Aplicar para confirmar. Deixe texto e cor vazios e aplique para restaurar o original.",
+        TextColor3 = Themes.Dark.Muted,
+        TextSize = 9,
+        Font = Enum.Font.Gotham,
+        TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Top,
+        LayoutOrder = #VisualTargets + 2
+    })
+
+    ApplyButton.Activated:Connect(function()
+        local results = {}
+
+        for _,card in ipairs(VisualCards) do
+            local target = card.target
+            local title = target.title
+            local newText = card.box.Text
+            local color = ReadCardColor(card)
+
+            if newText == "" and not color then
+                if Overrides[title] then
+                    local old = Overrides[title]
+                    Overrides[title] = nil
+                    local labels = FindLabels(old.billboard)
+                    if labels then
+                        for _,label in ipairs(labels) do
+                            RestoreLabel(label)
+                        end
+                    end
+                    table.insert(results,title..": restaurado")
+                else
+                    table.insert(results,title..": nada para aplicar")
+                end
+            else
+                local labels,billboards = FindLabels(target.billboard)
+
+                if labels == nil then
+                    table.insert(results,title..": personagem não encontrado")
+                elseif billboards == 0 then
+                    table.insert(results,title..": BillboardGui '"..target.billboard.."' não encontrada")
+                elseif #labels == 0 then
+                    table.insert(results,title..": a BillboardGui não tem TextLabel")
+                else
+                    Overrides[title] = {text = newText,color = color,billboard = target.billboard}
+                    for _,label in ipairs(labels) do
+                        ApplyToLabel(label,Overrides[title])
+                        HookLabel(label,title)
+                    end
+                    table.insert(results,title..": aplicado ("..#labels.." texto)")
+                end
+            end
+        end
+
+        VisualStatus.Text = table.concat(results,"\n")
+    end)
+
+    task.spawn(function()
+        while Feature.visualAlive do
+            task.wait(0.4)
+            for title,override in pairs(Overrides) do
+                local labels = FindLabels(override.billboard)
+                if labels then
+                    for _,label in ipairs(labels) do
+                        ApplyToLabel(label,override)
+                        HookLabel(label,title)
+                    end
+                end
+            end
+        end
+    end)
+
+end)
+
+--==================================================
+-- HIDE PLAYERS
+--==================================================
+
+local SetHidePlayers
+local SetFpsMenu
+
+do
+    local HidePlayersEnabled = false
+    local HideRunId = 0
+    local HiddenProps = setmetatable({},{__mode = "k"})
+    local HideConnections = {}
+    local CharacterConnections = setmetatable({},{__mode = "k"})
+
+    local HideRules = {
+        {"BasePart","LocalTransparencyModifier",1},
+        {"Decal","Transparency",1},
+        {"BillboardGui","Enabled",false},
+        {"SurfaceGui","Enabled",false},
+        {"ParticleEmitter","Enabled",false},
+        {"Trail","Enabled",false},
+        {"Beam","Enabled",false},
+        {"Fire","Enabled",false},
+        {"Smoke","Enabled",false},
+        {"Sparkles","Enabled",false},
+        {"Highlight","Enabled",false},
+        {"ForceField","Visible",false},
+        {"Humanoid","DisplayDistanceType",Enum.HumanoidDisplayDistanceType.None}
+    }
+
+    local function HideObject(object)
+        for _,rule in ipairs(HideRules) do
+            if object:IsA(rule[1]) then
+                local store = HiddenProps[object]
+                if not store then
+                    store = {}
+                    HiddenProps[object] = store
+                end
+
+                local property = rule[2]
+                if store[property] == nil then
+                    local ok,original = pcall(function() return object[property] end)
+                    if ok then
+                        store[property] = original
+                    end
+                end
+
+                pcall(function() object[property] = rule[3] end)
+            end
+        end
+    end
+
+    local function RestoreHidden()
+        for object,properties in pairs(HiddenProps) do
+            for property,value in pairs(properties) do
+                pcall(function() object[property] = value end)
+            end
+        end
+        table.clear(HiddenProps)
+    end
+
+    local function ForceShowPlayers()
+        for _,otherPlayer in ipairs(Players:GetPlayers()) do
+            if otherPlayer ~= Player and otherPlayer.Character then
+                for _,object in ipairs(otherPlayer.Character:GetDescendants()) do
+                    pcall(function()
+                        if object:IsA("BasePart") then
+                            object.LocalTransparencyModifier = 0
+                        elseif object:IsA("Humanoid") then
+                            if object.DisplayDistanceType == Enum.HumanoidDisplayDistanceType.None then
+                                object.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.Viewer
+                            end
+                        end
+                    end)
+                end
+            end
+        end
+    end
+
+    local function OwnerPlayer(instance)
+        local current = instance
+        while current and current ~= workspace and current ~= game do
+            if current:IsA("Model") then
+                local owner = Players:GetPlayerFromCharacter(current)
+                if owner then
+                    return owner
+                end
+            end
+            current = current.Parent
+        end
+        return nil
+    end
+
+    local function HideCharacter(character)
+        if CharacterConnections[character] then return end
+        for _,descendant in ipairs(character:GetDescendants()) do
+            HideObject(descendant)
+        end
+        CharacterConnections[character] = character.DescendantAdded:Connect(HideObject)
+    end
+
+    local function WatchPlayer(otherPlayer)
+        if otherPlayer == Player then return end
+        if otherPlayer.Character then
+            HideCharacter(otherPlayer.Character)
+        end
+        table.insert(HideConnections,otherPlayer.CharacterAdded:Connect(HideCharacter))
+    end
+
+    local function HideOtherBillboard(gui)
+        if not HidePlayersEnabled then return end
+        if not gui:IsA("BillboardGui") then return end
+        local adornee = gui.Adornee
+        local owner = adornee and OwnerPlayer(adornee)
+        if owner and owner ~= Player then
+            HideObject(gui)
+        end
+    end
+
+    local function GetGuiContainers()
+        local containers = {PlayerGui}
+        local ok,coreGui = pcall(function()
+            return game:GetService("CoreGui")
+        end)
+        if ok and coreGui then
+            table.insert(containers,coreGui)
+        end
+        return containers
+    end
+
+    local function ScanBillboards()
+        for _,container in ipairs(GetGuiContainers()) do
+            local ok,descendants = pcall(function()
+                return container:GetDescendants()
+            end)
+            if ok then
+                for _,object in ipairs(descendants) do
+                    HideOtherBillboard(object)
+                end
+            end
+        end
+    end
+
+    SetHidePlayers = function(enabled)
+        enabled = enabled == true
+        if enabled == HidePlayersEnabled then return end
+
+        HidePlayersEnabled = enabled
+        HideRunId += 1
+        local runId = HideRunId
+
+        if enabled then
+            for _,otherPlayer in ipairs(Players:GetPlayers()) do
+                WatchPlayer(otherPlayer)
+            end
+            table.insert(HideConnections,Players.PlayerAdded:Connect(WatchPlayer))
+
+            for _,container in ipairs(GetGuiContainers()) do
+                pcall(function()
+                    table.insert(HideConnections,container.DescendantAdded:Connect(function(object)
+                        if object:IsA("BillboardGui") then
+                            task.defer(HideOtherBillboard,object)
+                        end
+                    end))
+                end)
+            end
+
+            task.spawn(function()
+                while HidePlayersEnabled and HideRunId == runId do
+                    ScanBillboards()
+                    task.wait(0.5)
+                end
+            end)
+        else
+            for _,connection in ipairs(HideConnections) do
+                pcall(function() connection:Disconnect() end)
+            end
+            table.clear(HideConnections)
+
+            for _,connection in pairs(CharacterConnections) do
+                pcall(function() connection:Disconnect() end)
+            end
+            table.clear(CharacterConnections)
+
+            RestoreHidden()
+            ForceShowPlayers()
+
+            task.delay(0.4,function()
+                if not HidePlayersEnabled then
+                    ForceShowPlayers()
+                end
+            end)
+        end
+    end
+end
+
+--==================================================
+-- FPS MENU
+--==================================================
+
+local FpsFrame = Create("Frame",ScreenGui,{
+    Name = "FpsMenu",
+    AnchorPoint = Vector2.new(1,0),
+    Position = UDim2.new(1,-12,0,10),
+    Size = UDim2.fromOffset(88,30),
+    BackgroundColor3 = Themes.Dark.Panel,
+    BorderSizePixel = 0,
+    Visible = false,
+    ZIndex = 40
+})
+Corner(FpsFrame,9)
+local FpsStroke = Stroke(FpsFrame,Themes.Dark.Stroke)
+
+local FpsLabel = Create("TextLabel",FpsFrame,{
+    Size = UDim2.fromScale(1,1),
+    BackgroundTransparency = 1,
+    Text = "FPS: --",
+    TextColor3 = Themes.Dark.Text,
+    TextSize = 12,
+    Font = Enum.Font.GothamBold,
+    ZIndex = 41
+})
+
+local FpsConnection
+
+SetFpsMenu = function(enabled)
+    enabled = enabled == true
+    FpsFrame.Visible = enabled
+
+    if FpsConnection then
+        FpsConnection:Disconnect()
+        FpsConnection = nil
+    end
+
+    if enabled then
+        local frames = 0
+        local lastUpdate = os.clock()
+        FpsLabel.Text = "FPS: --"
+
+        FpsConnection = RunService.RenderStepped:Connect(function()
+            frames += 1
+            local now = os.clock()
+            local elapsed = now - lastUpdate
+            if elapsed >= 0.5 then
+                FpsLabel.Text = "FPS: "..math.floor(frames/elapsed + 0.5)
+                frames = 0
+                lastUpdate = now
+            end
+        end)
+    end
+end
+
+--==================================================
+-- SETTINGS
+--==================================================
+
+local SettingsPanel = Feature.NewPanel("SettingsPanel")
+
+local SettingsCard = Create("Frame",SettingsPanel,{
+    Name = "SettingsCard",
+    Size = UDim2.new(1,0,0,88),
+    BackgroundColor3 = Themes.Dark.Surface,
+    BorderSizePixel = 0,
+    LayoutOrder = 1
+})
+Corner(SettingsCard,11)
+local SettingsStroke = Stroke(SettingsCard,Themes.Dark.Stroke)
+
+local ThemeButton = Create("TextButton",SettingsCard,{
+    Position = UDim2.fromOffset(10,10),
+    Size = UDim2.new(1,-20,0,37),
+    BackgroundColor3 = Themes.Dark.Selected,
+    BorderSizePixel = 0,
+    Text = "",
+    AutoButtonColor = false
+})
+Corner(ThemeButton,8)
+local ThemeButtonStroke = Stroke(ThemeButton,Themes.Dark.Stroke)
+local ThemeIcon = CreateIcon(ThemeButton,"theme",UDim2.fromOffset(9,9),UDim2.fromOffset(19,19))
+
+local ThemeButtonLabel = Create("TextLabel",ThemeButton,{
+    Position = UDim2.fromOffset(37,0),
+    Size = UDim2.new(1,-45,1,0),
+    BackgroundTransparency = 1,
+    Text = "Alternar aparência",
+    TextColor3 = Themes.Dark.Text,
+    TextSize = 12,
+    Font = Enum.Font.GothamSemibold,
+    TextXAlignment = Enum.TextXAlignment.Left
+})
+
+local ThemeStatus = Create("TextLabel",SettingsCard,{
+    Position = UDim2.fromOffset(11,53),
+    Size = UDim2.new(1,-22,0,21),
+    BackgroundTransparency = 1,
+    Text = "Tema atual: Escuro",
+    TextColor3 = Themes.Dark.Muted,
+    TextSize = 10,
+    Font = Enum.Font.Gotham,
+    TextXAlignment = Enum.TextXAlignment.Left
+})
+
+CreateSwitch(SettingsPanel,"Hide players",false,2,function(enabled)
+    SetHidePlayers(enabled)
+end)
+
+CreateSwitch(SettingsPanel,"FPS menu",false,3,function(enabled)
+    SetFpsMenu(enabled)
+end)
+
+local ThemeFlash = Create("Frame",Main,{
+    Name = "ThemeTransition",
+    Size = UDim2.fromScale(1,1),
+    BackgroundColor3 = Color3.new(1,1,1),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    Visible = false,
+    ZIndex = 80
+})
+Corner(ThemeFlash,20)
+
+--==================================================
+-- BOTÃO MINIMIZADO
+--==================================================
+
+local MiniButton = Create("TextButton",ScreenGui,{
+    Name = "FloatingRestore",
+    AnchorPoint = Vector2.new(0,1),
+    Position = UDim2.new(0,18,1,-18),
+    Size = UDim2.fromOffset(49,49),
+    BackgroundColor3 = Themes.Dark.Panel,
+    BorderSizePixel = 0,
+    AutoButtonColor = false,
+    Text = "",
+    Visible = false,
+    ZIndex = 50
+})
+Corner(MiniButton,16)
+local MiniStroke = Stroke(MiniButton,Themes.Dark.Stroke)
+local MiniScale = Create("UIScale",MiniButton,{Scale = 0.7})
+
+local RestoreGlyph = Create("Frame",MiniButton,{
+    AnchorPoint = Vector2.new(0.5,0.5),
+    Position = UDim2.fromScale(0.5,0.5),
+    Size = UDim2.fromOffset(22,22),
+    BackgroundTransparency = 1,
+    Active = false
+})
+
+local RestoreParts = {}
+
+local function AddRestorePart(x,y,w,h)
+    local part = Create("Frame",RestoreGlyph,{
+        Position = UDim2.fromOffset(x,y),
+        Size = UDim2.fromOffset(w,h),
+        BackgroundColor3 = Themes.Dark.Text,
+        BorderSizePixel = 0,
+        Active = false
+    })
+    table.insert(RestoreParts,part)
+end
+
+AddRestorePart(1,1,8,2)
+AddRestorePart(1,1,2,8)
+AddRestorePart(13,1,8,2)
+AddRestorePart(19,1,2,8)
+AddRestorePart(1,19,8,2)
+AddRestorePart(1,13,2,8)
+AddRestorePart(13,19,8,2)
+AddRestorePart(19,13,2,8)
+
+--==================================================
+-- ARRASTAR
+--==================================================
+
+local DragState
+
+local function BeginDrag(input)
+    local inputType = input.UserInputType
+    if inputType ~= Enum.UserInputType.MouseButton1
+        and inputType ~= Enum.UserInputType.Touch then
+        return
+    end
+    DragState = {
+        inputType = inputType,
+        lastPosition = Vector2.new(input.Position.X,input.Position.Y)
+    }
+end
+
+local function MoveMain(position)
+    if not DragState or Minimized then return end
+
+    local camera = workspace.CurrentCamera
+    if not camera then return end
+
+    local pointer = Vector2.new(position.X,position.Y)
+    local delta = pointer - DragState.lastPosition
+    if delta.Magnitude == 0 then return end
+    DragState.lastPosition = pointer
+
+    local viewport = camera.ViewportSize
+    local size = Main.AbsoluteSize
+    local newCenter = Vector2.new(
+        Main.AbsolutePosition.X + size.X/2 + delta.X,
+        Main.AbsolutePosition.Y + size.Y/2 + delta.Y
+    )
+
+    Main.Position = UDim2.fromOffset(
+        math.clamp(newCenter.X,size.X/2,math.max(size.X/2,viewport.X-size.X/2)),
+        math.clamp(newCenter.Y,size.Y/2,math.max(size.Y/2,viewport.Y-size.Y/2))
+    )
+end
+
+DragHandle.InputBegan:Connect(BeginDrag)
+
+Connect(UIS.InputChanged,function(input)
+    if not DragState then return end
+    if DragState.inputType == Enum.UserInputType.MouseButton1
+        and input.UserInputType == Enum.UserInputType.MouseMovement then
+        MoveMain(input.Position)
+    end
+end)
+
+Connect(UIS.TouchMoved,function(input)
+    if DragState and DragState.inputType == Enum.UserInputType.Touch then
+        MoveMain(input.Position)
+    end
+end)
+
+Connect(UIS.InputEnded,function(input)
+    if DragState and input.UserInputType == DragState.inputType then
+        DragState = nil
+    end
+end)
+
+--==================================================
+-- ABAS
+--==================================================
+
+local TabDefinitions = {
+    {name="Home",icon="home"},
+    {name="Parkuors",icon="park"},
+    {name="Chat",icon="chat"},
+    {name="Combate",icon="combat"},
+    {name="Visual",icon="visual"},
+    {name="Spoofer",icon="spoofer"},
+    {name="Settings",icon="settings"}
+}
+
+local TabButtons = {}
+local SelectTab
+
+local function CreateTab(data,order)
+    local button = Create("TextButton",TabContainer,{
+        Name = data.name,
+        Size = UDim2.new(1,0,0,35),
+        BackgroundColor3 = Themes.Dark.Sidebar,
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        Text = "",
+        AutoButtonColor = false,
+        LayoutOrder = order,
+        ZIndex = 4
+    })
+    Corner(button,8)
+
+    local outline = Stroke(button,Themes.Dark.Stroke)
+    outline.Transparency = 1
+
+    local icon = CreateIcon(button,data.icon,UDim2.fromOffset(8,7),UDim2.fromOffset(21,21))
+
+    local label = Create("TextLabel",button,{
+        Position = UDim2.fromOffset(36,0),
+        Size = UDim2.new(1,-42,1,0),
+        BackgroundTransparency = 1,
+        Text = data.name,
+        TextColor3 = Themes.Dark.Muted,
+        TextSize = 11,
+        Font = Enum.Font.GothamMedium,
+        TextXAlignment = Enum.TextXAlignment.Left
+    })
+
+    TabButtons[data.name] = {button = button,stroke = outline,icon = icon,label = label}
+
+    button.Activated:Connect(function()
+        if SelectTab then
+            SelectTab(data.name)
+        end
+    end)
+end
+
+--==================================================
+-- NÚMERO POR EXTENSO
+--==================================================
+
+local NumberToWords
+
+do
+    local Units = {"ZERO","UM","DOIS","TRÊS","QUATRO","CINCO","SEIS","SETE","OITO","NOVE"}
+    local Teens = {
+        [10]="DEZ",[11]="ONZE",[12]="DOZE",[13]="TREZE",[14]="QUATORZE",
+        [15]="QUINZE",[16]="DEZESSEIS",[17]="DEZESSETE",[18]="DEZOITO",[19]="DEZENOVE"
+    }
+    local Tens = {
+        [2]="VINTE",[3]="TRINTA",[4]="QUARENTA",[5]="CINQUENTA",
+        [6]="SESSENTA",[7]="SETENTA",[8]="OITENTA",[9]="NOVENTA"
+    }
+    local Hundreds = {
+        [200]="DUZENTOS",[300]="TREZENTOS",[400]="QUATROCENTOS",[500]="QUINHENTOS",
+        [600]="SEISCENTOS",[700]="SETECENTOS",[800]="OITOCENTOS",[900]="NOVECENTOS"
+    }
+
+    local function Under100(n)
+        if n < 10 then return Units[n+1] end
+        if n < 20 then return Teens[n] end
+        local ten = math.floor(n/10)
+        local unit = n%10
+        if unit == 0 then return Tens[ten] end
+        return Tens[ten].." E "..Units[unit+1]
+    end
+
+    local function Under1000(n)
+        if n == 100 then return "CEM" end
+        if n < 100 then return Under100(n) end
+        local hundred = math.floor(n/100)*100
+        local remainder = n%100
+        local result = hundred == 100 and "CENTO" or Hundreds[hundred]
+        if remainder > 0 then
+            result = result.." E "..Under100(remainder)
+        end
+        return result
+    end
+
+    NumberToWords = function(n)
+        n = math.clamp(math.floor(n),0,1000000)
+        if n == 1000000 then return "UM MILHÃO" end
+        if n < 1000 then return Under1000(n) end
+
+        local thousands = math.floor(n/1000)
+        local remainder = n%1000
+        local result = thousands == 1 and "MIL" or (Under1000(thousands).." MIL")
+
+        if remainder == 0 then return result end
+        if remainder < 100 or remainder%100 == 0 then
+            return result.." E "..Under1000(remainder)
+        end
+        return result.." "..Under1000(remainder)
+    end
+end
+
+--==================================================
+-- CHAT
+--==================================================
+
+local function GenerateMessage(number)
+    local word = NumberToWords(number)
+    local prefix = PrefixBox.Text
+    if prefix == "" then
+        return word
+    end
+    local separator = PrefixWithSpace and " " or ""
+    return word..separator..prefix
+end
+
+UpdatePreview = function(number)
+    number = number or tonumber(StartBox.Text) or 0
+    CurrentMessage = GenerateMessage(number)
+    PreviewMessage.Text = CurrentMessage
+end
+
+local function ParseNumberBox(box)
+    local content = string.gsub(box.Text,"%s+","")
+    if content == "" then
+        return nil,"blank"
+    end
+    if not string.match(content,"^%d+$") then
+        return nil,"invalid"
+    end
+    local n = tonumber(content)
+    if not n or n > 1000000 then
+        return nil,"range"
+    end
+    return n
+end
+
+local function GetDelay(minimum,box)
+    box = box or DelayBox
+    local delay = tonumber(box.Text)
+    if not delay or delay ~= delay or delay == math.huge then
+        return nil
+    end
+    delay = math.min(3600,math.max(minimum or 0.1,delay))
+    box.Text = tostring(delay)
+    return delay
+end
+
+local function JumpCharacter()
+    local character = Player.Character
+    if not character then return end
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    if not humanoid or humanoid.Health <= 0 then return end
+    if humanoid.Sit then return end
+    if humanoid.FloorMaterial == Enum.Material.Air then return end
+    humanoid.Jump = true
+end
+
+local function SendChat(message)
+    if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
+        local channels = TextChatService:FindFirstChild("TextChannels")
+        local channel = channels and channels:FindFirstChild("RBXGeneral")
+        if channel then
+            local ok = pcall(function()
+                channel:SendAsync(message)
+            end)
+            if ok then return true end
+        end
+    end
+
+    local events = ReplicatedStorage:FindFirstChild("DefaultChatSystemChatEvents")
+    local say = events and events:FindFirstChild("SayMessageRequest")
+    if say then
+        local ok = pcall(function()
+            say:FireServer(message,"All")
+        end)
+        return ok
+    end
+
+    return false
+end
+
+local function StopAutoJJs(message)
+    AutoRunning = false
+    AutoRunId += 1
+    AutoButton.Text = "Auto JJs"
+    if PreviewMessage.Text == "PULO CONTÍNUO" then
+        UpdatePreview()
+    end
+    ChatStatus.Text = message or "Auto JJs parado."
+end
+
+local function StartAutoJJs()
+    if AutoRunning then
+        StopAutoJJs()
+        return
+    end
+
+    local first,firstError = ParseNumberBox(StartBox)
+    local last,lastError = ParseNumberBox(EndBox)
+    local jumpOnly = firstError == "blank" and lastError == "blank"
+
+    if not jumpOnly then
+        if first == nil or last == nil then
+            if firstError == "blank" or lastError == "blank" then
+                ChatStatus.Text = "Preencha os dois números, ou deixe ambos vazios para só pular."
+            else
+                ChatStatus.Text = "Use números inteiros de 0 a 1000000."
+            end
+            return
+        elseif first > last then
+            ChatStatus.Text = "O número inicial deve ser menor que o final."
+            return
+        end
+    end
+
+    local delay
+    if not jumpOnly then
+        delay = GetDelay(MinChatDelay)
+        if not delay then
+            ChatStatus.Text = "Informe um delay válido."
+            return
+        end
+    end
+
+    AutoRunning = true
+    AutoRunId += 1
+    local thisRun = AutoRunId
+    AutoButton.Text = "Parar Auto JJs"
+
+    if jumpOnly then
+        ChatStatus.Text = "Pulo contínuo ativado (sem delay)."
+        PreviewMessage.Text = "PULO CONTÍNUO"
+        task.spawn(function()
+            while AutoRunning and AutoRunId == thisRun do
+                JumpCharacter()
+                RunService.Heartbeat:Wait()
+            end
+        end)
+        return
+    end
+
+    ChatStatus.Text = "Sequência iniciada."
+
+    task.spawn(function()
+        local current = first
+
+        while AutoRunning and AutoRunId == thisRun and current <= last do
+            UpdatePreview(current)
+            local sent = SendChat(CurrentMessage)
+            ChatStatus.Text = (sent and "Enviado: " or "Falha ao enviar: ")..current.." / "..last
+
+            if JumpEnabled then
+                JumpCharacter()
+            end
+            if current >= last then
+                break
+            end
+
+            task.wait(delay)
+            current += 1
+        end
+
+        if AutoRunning and AutoRunId == thisRun then
+            StopAutoJJs("Sequência concluída.")
+        end
+    end)
+end
+
+AutoButton.Activated:Connect(StartAutoJJs)
+
+--==================================================
+-- AUTO CHAR
+--==================================================
+
+Feature.Safe("AutoChar",function()
+
+    local CharButton = Create("TextButton",ChatPanel,{
+        Name = "AutoCharButton",
+        Size = UDim2.new(1,0,0,38),
+        BackgroundColor3 = Themes.Dark.Selected,
+        BorderSizePixel = 0,
+        Text = "Auto Char",
+        TextColor3 = Themes.Dark.Text,
+        TextSize = 12,
+        Font = Enum.Font.GothamBold,
+        AutoButtonColor = false,
+        LayoutOrder = 11
+    })
+    Corner(CharButton,9)
+
+    Feature.charButton = CharButton
+    Feature.charStroke = Stroke(CharButton,Themes.Dark.Stroke)
+
+    local CharBox = CreateInputRow("Char","",12)
+    local CharPrefixBox = CreateInputRow("Prefixo do char","/",13)
+    local CharDelayBox = CreateInputRow("Delay do char (s)",1,14)
+
+    local function Trim(text)
+        return string.match(text,"^%s*(.-)%s*$")
+    end
+
+    local function StopChar(message)
+        Feature.charRunning = false
+        Feature.charRunId += 1
+        CharButton.Text = "Auto Char"
+        ChatStatus.Text = message or "Auto Char parado."
+    end
+
+    CharButton.Activated:Connect(function()
+        if Feature.charRunning then
+            StopChar()
+            return
+        end
+
+        local charName = Trim(CharBox.Text)
+        local prefix = Trim(CharPrefixBox.Text)
+
+        if charName == "" then
+            ChatStatus.Text = "Digite o nome do char."
+            return
+        end
+
+        local delay = GetDelay(MinChatDelay,CharDelayBox)
+        if not delay then
+            ChatStatus.Text = "Informe um delay válido para o Auto Char."
+            return
+        end
+
+        Feature.charRunning = true
+        Feature.charRunId += 1
+        local thisRun = Feature.charRunId
+        CharButton.Text = "Parar Auto Char"
+
+        local messages = {prefix.."char me "..charName,".",".","."}
+
+        task.spawn(function()
+            for index,message in ipairs(messages) do
+                if not (Feature.charRunning and Feature.charRunId == thisRun) then
+                    return
+                end
+
+                local sent = SendChat(message)
+                ChatStatus.Text = (sent and "Enviado " or "Falha ao enviar ")
+                    ..index.."/"..#messages..": "..message
+
+                if index < #messages then
+                    task.wait(delay)
+                end
+            end
+
+            if Feature.charRunning and Feature.charRunId == thisRun then
+                StopChar("Auto Char concluído.")
+            end
+        end)
+    end)
+
+end)
+
+--==================================================
+-- SKINS (tema para elementos criados depois)
+--==================================================
+
+Feature.Safe("Skin",function()
+
+    local Roles = {
+        surface = function(o,t) o.BackgroundColor3 = t.Surface end,
+        button = function(o,t)
+            o.BackgroundColor3 = t.Selected
+            o.TextColor3 = t.Text
+        end,
+        input = function(o,t)
+            o.BackgroundColor3 = t.Selected
+            o.TextColor3 = t.Text
+            o.PlaceholderColor3 = t.Muted
+        end,
+        label = function(o,t) o.TextColor3 = t.Text end,
+        muted = function(o,t) o.TextColor3 = t.Muted end,
+        choice = function(o,t)
+            local on = o:GetAttribute("on")
+            o.BackgroundColor3 = on and t.Selected or t.Sidebar
+            o.TextColor3 = on and t.Text or t.Muted
+        end
+    }
+
+    Feature.Skin = function(object,role)
+        table.insert(Feature.skins,{object = object,role = role})
+        Roles[role](object,Themes[CurrentTheme])
+        return object
+    end
+
+    Feature.Reskin = function(theme)
+        for index = #Feature.skins,1,-1 do
+            local item = Feature.skins[index]
+            if not item.object:IsDescendantOf(game) then
+                table.remove(Feature.skins,index)
+            else
+                pcall(Roles[item.role],item.object,theme)
+            end
+        end
+    end
+
+end)
+
+--==================================================
+-- COMMAND (comandos salvos)
+--==================================================
+
+Feature.Safe("Command",function()
+
+    local HttpService = game:GetService("HttpService")
+    local SAVE_FILE = ICON_FOLDER.."/commands.json"
+    local EMOJI = "\u{1F4A2}"
+
+    local Commands = {}
+    local NextOrder = 20
+
+    local function Trim(text)
+        return string.match(text,"^%s*(.-)%s*$")
+    end
+
+    local function SaveToDisk()
+        if type(writefile) ~= "function" then return end
+        pcall(function()
+            writefile(SAVE_FILE,HttpService:JSONEncode(Commands))
+        end)
+    end
+
+    local function LoadFromDisk()
+        if type(readfile) ~= "function" or type(isfile) ~= "function" then
+            return {}
+        end
+        local ok,data = pcall(function()
+            if not isfile(SAVE_FILE) then
+                return nil
+            end
+            return HttpService:JSONDecode(readfile(SAVE_FILE))
+        end)
+        if ok and type(data) == "table" then
+            return data
+        end
+        return {}
+    end
+
+    local function MakeRow(parent,labelText,order)
+        local row = Create("Frame",parent,{
+            Size = UDim2.new(1,0,0,30),
+            BackgroundTransparency = 1,
+            LayoutOrder = order
+        })
+        Feature.Skin(Create("TextLabel",row,{
+            Size = UDim2.new(0.42,0,1,0),
+            BackgroundTransparency = 1,
+            Text = labelText,
+            TextSize = 10,
+            Font = Enum.Font.GothamMedium,
+            TextXAlignment = Enum.TextXAlignment.Left
+        }),"label")
+        return row
+    end
+
+    local function MakeBox(row,text)
+        local box = Feature.Skin(Create("TextBox",row,{
+            AnchorPoint = Vector2.new(1,0.5),
+            Position = UDim2.new(1,0,0.5,0),
+            Size = UDim2.new(0.56,0,0,26),
+            BorderSizePixel = 0,
+            Text = text,
+            PlaceholderText = "Digite...",
+            TextSize = 11,
+            Font = Enum.Font.Gotham,
+            ClearTextOnFocus = false
+        }),"input")
+        Corner(box,6)
+        return box
+    end
+
+    local function CreateCard(entry)
+        NextOrder += 1
+
+        local card = Feature.Skin(Create("Frame",ChatPanel,{
+            Name = "Command_"..entry.name,
+            Size = UDim2.new(1,0,0,0),
+            AutomaticSize = Enum.AutomaticSize.Y,
+            BorderSizePixel = 0,
+            LayoutOrder = NextOrder
+        }),"surface")
+        Corner(card,9)
+
+        Create("UIPadding",card,{
+            PaddingTop = UDim.new(0,8),
+            PaddingBottom = UDim.new(0,8),
+            PaddingLeft = UDim.new(0,8),
+            PaddingRight = UDim.new(0,8)
+        })
+        Create("UIListLayout",card,{Padding = UDim.new(0,5),SortOrder = Enum.SortOrder.LayoutOrder})
+
+        local header = Create("Frame",card,{
+            Size = UDim2.new(1,0,0,32),
+            BackgroundTransparency = 1,
+            LayoutOrder = 1
+        })
+
+        local sendButton = Feature.Skin(Create("TextButton",header,{
+            Size = UDim2.new(1,-38,1,0),
+            BorderSizePixel = 0,
+            Text = entry.name,
+            TextSize = 12,
+            Font = Enum.Font.GothamBold,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+            AutoButtonColor = false
+        }),"button")
+        Corner(sendButton,8)
+
+        local deleteButton = Feature.Skin(Create("TextButton",header,{
+            AnchorPoint = Vector2.new(1,0),
+            Position = UDim2.new(1,0,0,0),
+            Size = UDim2.fromOffset(32,32),
+            BorderSizePixel = 0,
+            Text = "×",
+            TextSize = 16,
+            Font = Enum.Font.GothamBold,
+            AutoButtonColor = false
+        }),"button")
+        Corner(deleteButton,8)
+
+        Feature.Skin(Create("TextLabel",card,{
+            Size = UDim2.new(1,0,0,14),
+            BackgroundTransparency = 1,
+            Text = "Configurar",
+            TextSize = 9,
+            Font = Enum.Font.GothamMedium,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            LayoutOrder = 2
+        }),"muted")
+
+        local messageBox = MakeBox(MakeRow(card,"Comando",3),entry.message)
+        local modeRow = MakeRow(card,"Emoji ou ponto",4)
+
+        local modeButton = Feature.Skin(Create("TextButton",modeRow,{
+            AnchorPoint = Vector2.new(1,0.5),
+            Position = UDim2.new(1,0,0.5,0),
+            Size = UDim2.new(0.56,0,0,26),
+            BorderSizePixel = 0,
+            Text = entry.emoji and "EMOJI" or "PONTO",
+            TextSize = 10,
+            Font = Enum.Font.GothamBold,
+            AutoButtonColor = false
+        }),"button")
+        Corner(modeButton,6)
+
+        local delayBox = MakeBox(MakeRow(card,"Delay (s)",5),tostring(entry.delay))
+
+        local function Sync()
+            entry.message = messageBox.Text
+            local delay = GetDelay(MinChatDelay,delayBox)
+            if delay then
+                entry.delay = delay
+            else
+                delayBox.Text = tostring(entry.delay)
+            end
+        end
+
+        local busy = false
+
+        sendButton.Activated:Connect(function()
+            if busy then return end
+
+            Sync()
+            SaveToDisk()
+
+            local message = Trim(entry.message)
+            if message == "" then
+                ChatStatus.Text = "Escreva a mensagem em Configurar > Comando."
+                return
+            end
+
+            busy = true
+
+            task.spawn(function()
+                local sent = SendChat(message)
+                ChatStatus.Text = (sent and "Enviado: " or "Falha ao enviar: ")..message
+
+                if entry.emoji then
+                    task.wait(entry.delay)
+                    if Feature.visualAlive then
+                        SendChat(EMOJI)
+                    end
+                else
+                    for _ = 1,3 do
+                        task.wait(entry.delay)
+                        if not Feature.visualAlive then break end
+                        SendChat(".")
+                    end
+                end
+
+                busy = false
+            end)
+        end)
+
+        messageBox.FocusLost:Connect(function()
+            Sync()
+            SaveToDisk()
+        end)
+
+        delayBox.FocusLost:Connect(function()
+            Sync()
+            SaveToDisk()
+        end)
+
+        modeButton.Activated:Connect(function()
+            entry.emoji = not entry.emoji
+            modeButton.Text = entry.emoji and "EMOJI" or "PONTO"
+            SaveToDisk()
+        end)
+
+        deleteButton.Activated:Connect(function()
+            for index,saved in ipairs(Commands) do
+                if saved == entry then
+                    table.remove(Commands,index)
+                    break
+                end
+            end
+            card:Destroy()
+            SaveToDisk()
+            ChatStatus.Text = "Comando apagado: "..entry.name
+        end)
+    end
+
+    local NameBox = CreateInputRow("Command","",15)
+
+    local SaveButton = Feature.Skin(Create("TextButton",ChatPanel,{
+        Name = "SaveCommandButton",
+        Size = UDim2.new(1,0,0,34),
+        BorderSizePixel = 0,
+        Text = "Salvar comando",
+        TextSize = 11,
+        Font = Enum.Font.GothamBold,
+        AutoButtonColor = false,
+        LayoutOrder = 16
+    }),"button")
+    Corner(SaveButton,8)
+
+    SaveButton.Activated:Connect(function()
+        local name = Trim(NameBox.Text)
+        if name == "" then
+            ChatStatus.Text = "Digite o nome do comando."
+            return
+        end
+
+        for _,saved in ipairs(Commands) do
+            if saved.name == name then
+                ChatStatus.Text = "Já existe um comando com esse nome."
+                return
+            end
+        end
+
+        local entry = {name = name,message = "",emoji = true,delay = 0.3}
+        table.insert(Commands,entry)
+        CreateCard(entry)
+        SaveToDisk()
+
+        NameBox.Text = ""
+        ChatStatus.Text = "Comando salvo: "..name
+    end)
+
+    for _,saved in ipairs(LoadFromDisk()) do
+        if type(saved) == "table" and type(saved.name) == "string" and saved.name ~= "" then
+            local entry = {
+                name = saved.name,
+                message = type(saved.message) == "string" and saved.message or "",
+                emoji = saved.emoji ~= false,
+                delay = math.max(MinChatDelay,tonumber(saved.delay) or 0.3)
+            }
+            table.insert(Commands,entry)
+            CreateCard(entry)
+        end
+    end
+
+end)
+
+--==================================================
+-- SPOOFER
+--==================================================
+
+Feature.Safe("Spoofer",function()
+
+    local Panel = Feature.NewPanel("SpooferPanel")
+    Feature.spooferPanel = Panel
+
+    Feature.Skin(Create("TextLabel",Panel,{
+        Size = UDim2.new(1,0,0,16),
+        BackgroundTransparency = 1,
+        Text = "Dispositivo",
+        TextSize = 10,
+        Font = Enum.Font.GothamMedium,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        LayoutOrder = 1
+    }),"muted")
+
+    local choiceRow = Create("Frame",Panel,{
+        Size = UDim2.new(1,0,0,36),
+        BackgroundTransparency = 1,
+        LayoutOrder = 2
+    })
+
+    local device = "PC"
+
+    local function MakeChoice(text,position,on)
+        local button = Create("TextButton",choiceRow,{
+            Position = position,
+            Size = UDim2.new(0.5,-3,1,0),
+            BorderSizePixel = 0,
+            Text = text,
+            TextSize = 11,
+            Font = Enum.Font.GothamBold,
+            AutoButtonColor = false
+        })
+        button:SetAttribute("on",on)
+        Corner(button,8)
+        return Feature.Skin(button,"choice")
+    end
+
+    local PcButton = MakeChoice("PC",UDim2.fromScale(0,0),true)
+    local ConsoleButton = MakeChoice("CONSOLE",UDim2.new(0.5,3,0,0),false)
+
+    local function SetDevice(name)
+        device = name
+        PcButton:SetAttribute("on",name == "PC")
+        ConsoleButton:SetAttribute("on",name == "Console")
+        Feature.Reskin(Themes[CurrentTheme])
+    end
+
+    PcButton.Activated:Connect(function() SetDevice("PC") end)
+    ConsoleButton.Activated:Connect(function() SetDevice("Console") end)
+
+    local ApplyDevice = Feature.Skin(Create("TextButton",Panel,{
+        Size = UDim2.new(1,0,0,36),
+        BorderSizePixel = 0,
+        Text = "Aplicar",
+        TextSize = 12,
+        Font = Enum.Font.GothamBold,
+        AutoButtonColor = false,
+        LayoutOrder = 3
+    }),"button")
+    Corner(ApplyDevice,9)
+
+    local Status = Feature.Skin(Create("TextLabel",Panel,{
+        Size = UDim2.new(1,0,0,0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+        BackgroundTransparency = 1,
+        Text = "Escolha PC ou CONSOLE e toque em Aplicar.",
+        TextSize = 9,
+        Font = Enum.Font.Gotham,
+        TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Top,
+        LayoutOrder = 4
+    }),"muted")
+
+    local applying = false
+
+    ApplyDevice.Activated:Connect(function()
+        if applying then return end
+        local value = device
+
+        local found,event = pcall(function()
+            return ReplicatedStorage.Rede.Eventos.Dispositivo.DeviceEvent
+        end)
+        if not found or not event then
+            Status.Text = "DeviceEvent não encontrado neste jogo."
+            return
+        end
+
+        applying = true
+        Status.Text = "Aplicando "..value.."..."
+
+        task.spawn(function()
+            local sent = 0
+            for _ = 1,30 do
+                if not Feature.visualAlive then break end
+                local fired = pcall(function()
+                    event:FireServer(value)
+                end)
+                if fired then
+                    sent += 1
+                end
+                task.wait()
+            end
+            applying = false
+            Status.Text = "Aplicado: "..value.." ("..sent.."/30)"
+        end)
+    end)
+
+end)
+
+CopyButton.Activated:Connect(function()
+    if type(setclipboard) == "function" then
+        local success = pcall(function()
+            setclipboard(CurrentMessage)
+        end)
+        ChatStatus.Text = success and "Mensagem copiada." or "Não foi possível copiar."
+    else
+        ChatStatus.Text = "Copie o texto exibido na prévia."
+    end
+end)
+
+StartBox.FocusLost:Connect(function() UpdatePreview() end)
+PrefixBox.FocusLost:Connect(function() UpdatePreview() end)
+
+--==================================================
+-- TEMA
+--==================================================
+
+local function UpdateTheme(animated)
+    local theme = Themes[CurrentTheme]
+    local duration = animated and 0.18 or 0
+
+    local function Apply(object,properties)
+        if duration > 0 then
+            Animate(object,properties,duration)
+        else
+            for property,value in pairs(properties) do
+                object[property] = value
+            end
+        end
+    end
+
+    Apply(Main,{BackgroundColor3=theme.Panel})
+    Apply(MainStroke,{Color=theme.Stroke})
+    Apply(Topbar,{BackgroundColor3=theme.Top})
+    Apply(TopbarFill,{BackgroundColor3=theme.Top})
+    Apply(TitleLabel,{TextColor3=theme.Text})
+    Apply(ThemeButtonLabel,{TextColor3=theme.Text})
+    Apply(TopDivider,{BackgroundColor3=theme.Stroke})
+    Apply(Sidebar,{BackgroundColor3=theme.Sidebar})
+
+    for _,patch in ipairs(SidebarPatches) do
+        Apply(patch,{BackgroundColor3=theme.Sidebar})
+    end
+
+    Apply(SidebarDivider,{BackgroundColor3=theme.Stroke})
+
+    TabContainer.ScrollBarImageColor3 = theme.Muted
+    ChatPanel.ScrollBarImageColor3 = theme.Muted
+    VisualPanel.ScrollBarImageColor3 = theme.Muted
+    SettingsPanel.ScrollBarImageColor3 = theme.Muted
+    if Feature.spooferPanel then
+        Feature.spooferPanel.ScrollBarImageColor3 = theme.Muted
+    end
+
+    Apply(PageTitle,{TextColor3=theme.Text})
+    Apply(PageMessage,{TextColor3=theme.Muted})
+    Apply(SettingsCard,{BackgroundColor3=theme.Surface})
+    Apply(SettingsStroke,{Color=theme.Stroke})
+    Apply(ThemeButton,{BackgroundColor3=theme.Selected})
+    Apply(ThemeButtonStroke,{Color=theme.Stroke})
+    Apply(ThemeStatus,{TextColor3=theme.Muted})
+    Apply(MinimizeButton,{BackgroundColor3=theme.Surface})
+    Apply(CloseButton,{BackgroundColor3=theme.Surface})
+    Apply(MiniButton,{BackgroundColor3=theme.Panel})
+    Apply(MiniStroke,{Color=theme.Stroke})
+    Apply(AutoButton,{BackgroundColor3=theme.Selected,TextColor3=theme.Text})
+    Apply(AutoButtonStroke,{Color=theme.Stroke})
+
+    if Feature.charButton then
+        Apply(Feature.charButton,{BackgroundColor3=theme.Selected,TextColor3=theme.Text})
+        Apply(Feature.charStroke,{Color=theme.Stroke})
+    end
+
+    Apply(CopyButton,{BackgroundColor3=theme.Selected,TextColor3=theme.Text})
+    Apply(PreviewCard,{BackgroundColor3=theme.Surface})
+    Apply(PreviewTitle,{TextColor3=theme.Muted})
+    Apply(PreviewMessage,{TextColor3=theme.Text})
+    Apply(ChatStatus,{TextColor3=theme.Muted})
+
+    if ApplyButton then
+        Apply(ApplyButton,{BackgroundColor3=theme.Selected,TextColor3=theme.Text})
+        Apply(ApplyButtonStroke,{Color=theme.Stroke})
+        Apply(VisualStatus,{TextColor3=theme.Muted})
+    end
+
+    if Feature.Reskin then
+        Feature.Reskin(theme)
+    end
+
+    for _,card in ipairs(VisualCards) do
+        Apply(card.frame,{BackgroundColor3=theme.Surface})
+        Apply(card.title,{TextColor3=theme.Text})
+        Apply(card.swatchStroke,{Color=theme.Stroke})
+        Apply(card.box,{BackgroundColor3=theme.Selected,TextColor3=theme.Text,PlaceholderColor3=theme.Muted})
+        for _,channelBox in ipairs(card.rgb) do
+            Apply(channelBox,{BackgroundColor3=theme.Selected,TextColor3=theme.Text,PlaceholderColor3=theme.Muted})
+        end
+        card.refresh()
+    end
+
+    Apply(FpsFrame,{BackgroundColor3=theme.Panel})
+    Apply(FpsStroke,{Color=theme.Stroke})
+    Apply(FpsLabel,{TextColor3=theme.Text})
+
+    for _,part in ipairs(RestoreParts) do
+        Apply(part,{BackgroundColor3=theme.Text})
+    end
+
+    for _,row in pairs(ChatRows) do
+        Apply(row.row,{BackgroundColor3=theme.Surface})
+        Apply(row.label,{TextColor3=theme.Text})
+        Apply(row.box,{BackgroundColor3=theme.Selected,TextColor3=theme.Text,PlaceholderColor3=theme.Muted})
+    end
+
+    for _,toggle in pairs(ChatToggles) do
+        Apply(toggle.row,{BackgroundColor3=theme.Surface})
+        Apply(toggle.label,{TextColor3=theme.Text})
+        Apply(toggle.button,{
+            BackgroundColor3=toggle.enabled and theme.Selected or theme.Sidebar,
+            TextColor3=toggle.enabled and theme.Text or theme.Muted
+        })
+    end
+
+    for holder,info in pairs(IconInstances) do
+        local color = theme.Muted
+        if info.key == "close" or info.key == "minimize"
+            or info.key == "theme" or info.key == "spoofer" then
+            color = theme.Text
+        end
+        SetIconColor(holder,color)
+    end
+
+    for name,data in pairs(TabButtons) do
+        local selected = name == ActiveTab
+        local color = selected and theme.Text or theme.Muted
+
+        Apply(data.button,{
+            BackgroundColor3=selected and theme.Selected or theme.Sidebar,
+            BackgroundTransparency=selected and 0 or 1
+        })
+        Apply(data.stroke,{Color=theme.Stroke,Transparency=selected and 0.25 or 1})
+        Apply(data.label,{TextColor3=color})
+        SetIconColor(data.icon,color)
+
+        if data.bar then
+            data.bar.Visible = selected
+        end
+    end
+
+    ThemeStatus.Text = CurrentTheme == "Dark" and "Tema atual: Escuro" or "Tema atual: Claro"
+end
+
+SelectTab = function(name)
+    ActiveTab = name
+    PageTitle.Text = name
+    PageTitle.TextTransparency = 0.35
+    Animate(PageTitle,{TextTransparency=0},0.2)
+
+    ChatPanel.Visible = name == "Chat"
+    VisualPanel.Visible = name == "Visual"
+    SettingsPanel.Visible = name == "Settings"
+    if Feature.spooferPanel then
+        Feature.spooferPanel.Visible = name == "Spoofer"
+    end
+    if Feature.home then
+        Feature.home.Visible = name == "Home"
+    end
+
+    PageMessage.Visible = name == "Parkuors" or name == "Combate"
+        or (name == "Home" and not Feature.home)
+
+    if name == "Home" then
+        PageMessage.Text = "Bem-vindo ao Havan Hub.\n\nCréditos a Suesa:\nInterface, Script e Animações."
+    else
+        PageMessage.Text = "Esta aba ainda não possui funções."
+    end
+
+    UpdateTheme(true)
+end
+
+for index,data in ipairs(TabDefinitions) do
+    CreateTab(data,index)
+end
+
+local function SwitchTheme()
+    if ThemeAnimating or Transitioning then return end
+    ThemeAnimating = true
+
+    local nextTheme = CurrentTheme == "Dark" and "Light" or "Dark"
+
+    ThemeFlash.BackgroundColor3 = nextTheme == "Light"
+        and Color3.fromRGB(255,255,255)
+        or Color3.fromRGB(0,0,0)
+    ThemeFlash.BackgroundTransparency = 1
+    ThemeFlash.Visible = true
+
+    Animate(ThemeFlash,{BackgroundTransparency=0.3},0.2).Completed:Wait()
+
+    CurrentTheme = nextTheme
+    UpdateTheme(false)
+
+    Animate(ThemeFlash,{BackgroundTransparency=1},0.3).Completed:Wait()
+
+    ThemeFlash.Visible = false
+    ThemeAnimating = false
+end
+
+ThemeButton.Activated:Connect(SwitchTheme)
+
+--==================================================
+-- MINIMIZAR / FECHAR
+--==================================================
+
+local function MinimizeMenu()
+    if Minimized or Transitioning then return end
+    Transitioning = true
+    Minimized = true
+
+    MiniButton.Visible = true
+    MiniScale.Scale = 0.65
+    Animate(MiniScale,{Scale=1},0.3,Enum.EasingStyle.Back)
+    Animate(MainScale,{Scale=0.8},0.18,Enum.EasingStyle.Back).Completed:Wait()
+
+    Main.Visible = false
+    MainScale.Scale = 1
+    Transitioning = false
+end
+
+local function RestoreMenu()
+    if not Minimized or Transitioning then return end
+    Transitioning = true
+    Minimized = false
+
+    Animate(MiniScale,{Scale=0.65},0.14).Completed:Wait()
+    MiniButton.Visible = false
+
+    Main.Visible = true
+    MainScale.Scale = 0.82
+    Animate(MainScale,{Scale=1},0.3,Enum.EasingStyle.Back).Completed:Wait()
+
+    Transitioning = false
+end
+
+MinimizeButton.Activated:Connect(MinimizeMenu)
+MiniButton.Activated:Connect(RestoreMenu)
+
+local function Cleanup()
+    AutoRunning = false
+    AutoRunId += 1
+    Feature.charRunning = false
+    Feature.charRunId += 1
+    Feature.visualAlive = false
+
+    pcall(SetHidePlayers,false)
+    pcall(SetFpsMenu,false)
+
+    for _,connection in ipairs(Connections) do
+        pcall(function() connection:Disconnect() end)
+    end
+    table.clear(Connections)
+
+    pcall(function() SpinnerAnimation:Cancel() end)
+
+    if LoadingBlur and LoadingBlur.Parent then
+        LoadingBlur:Destroy()
+    end
+    if ScreenGui and ScreenGui.Parent then
+        ScreenGui:Destroy()
+    end
+end
+
+Env.HavanHubCleanup = Cleanup
+
+CloseButton.Activated:Connect(function()
+    if Transitioning then return end
+    Transitioning = true
+    Animate(MainScale,{Scale=0.8},0.18).Completed:Wait()
+    Cleanup()
+end)
+
+local function AddHover(button)
+    button.MouseEnter:Connect(function()
+        if UIS.TouchEnabled then return end
+        Animate(button,{BackgroundTransparency=0.12},0.12)
+    end)
+    button.MouseLeave:Connect(function()
+        if UIS.TouchEnabled then return end
+        Animate(button,{BackgroundTransparency=0},0.12)
+    end)
+end
+
+AddHover(MinimizeButton)
+AddHover(CloseButton)
+AddHover(ThemeButton)
+AddHover(AutoButton)
+if Feature.charButton then AddHover(Feature.charButton) end
+AddHover(CopyButton)
+if ApplyButton then AddHover(ApplyButton) end
+
+--==================================================
+-- LAYOUT RESPONSIVO
+--==================================================
+
+local function UpdateLayout()
+    local camera = workspace.CurrentCamera
+    if not camera then return end
+    local viewport = camera.ViewportSize
+
+    MenuWidth = math.max(260,math.min(540,viewport.X-24))
+    MenuHeight = math.max(260,math.min(360,viewport.Y*0.72))
+    SidebarWidth = math.clamp(math.floor(MenuWidth*0.25),104,130)
+
+    Main.Size = UDim2.fromOffset(MenuWidth,MenuHeight)
+    Sidebar.Size = UDim2.new(0,SidebarWidth,1,0)
+    SidebarDivider.Position = UDim2.fromOffset(SidebarWidth,0)
+    Page.Position = UDim2.fromOffset(SidebarWidth+1,0)
+    Page.Size = UDim2.new(1,-SidebarWidth-1,1,0)
+end
+
+local CameraConnection
+
+local function ConnectCamera()
+    local camera = workspace.CurrentCamera
+    if CameraConnection then
+        CameraConnection:Disconnect()
+        CameraConnection = nil
+    end
+    if camera then
+        CameraConnection = Connect(camera:GetPropertyChangedSignal("ViewportSize"),UpdateLayout)
+    end
+    UpdateLayout()
+end
+
+Connect(workspace:GetPropertyChangedSignal("CurrentCamera"),ConnectCamera)
+ConnectCamera()
+
+--==================================================
+-- VISUAL EXTRA
+--==================================================
+
+Feature.Safe("VisualExtra",function()
+
+    local ACCENT = Color3.fromRGB(64,132,255)
+    local ACCENT2 = Color3.fromRGB(150,90,255)
+    local WHITE = Color3.new(1,1,1)
+
+    local function Gradient(object,a,b,rotation)
+        Create("UIGradient",object,{
+            Color = ColorSequence.new(a,b),
+            Rotation = rotation or 0
+        })
+    end
+
+    local function Text(parent,text,position,size,textSize,font,align)
+        return Create("TextLabel",parent,{
+            Position = position,
+            Size = size,
+            BackgroundTransparency = 1,
+            Text = text,
+            TextSize = textSize,
+            Font = font,
+            TextColor3 = WHITE,
+            TextXAlignment = align or Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd
+        })
+    end
+
+    Gradient(Main,WHITE,Color3.fromRGB(205,212,238),90)
+    Gradient(ProgressFill,ACCENT,ACCENT2)
+
+    local line = Create("Frame",Main,{
+        Position = UDim2.fromOffset(0,45),
+        Size = UDim2.new(1,0,0,2),
+        BackgroundColor3 = WHITE,
+        BorderSizePixel = 0,
+        ZIndex = 3
+    })
+    Gradient(line,ACCENT,ACCENT2)
+
+    for _,button in ipairs({AutoButton,CopyButton,ApplyButton,Feature.charButton}) do
+        Gradient(button,WHITE,Color3.fromRGB(175,195,255),90)
+    end
+
+    local logo = Create("Frame",DragHandle,{
+        Position = UDim2.fromOffset(11,8),
+        Size = UDim2.fromOffset(30,30),
+        BackgroundColor3 = WHITE,
+        BorderSizePixel = 0,
+        ZIndex = 5
+    })
+    Corner(logo,9)
+    Gradient(logo,ACCENT,ACCENT2,45)
+    Text(logo,"H",UDim2.new(),UDim2.fromScale(1,1),18,
+        Enum.Font.GothamBlack,Enum.TextXAlignment.Center)
+
+    TitleLabel.Position = UDim2.fromOffset(50,7)
+    TitleLabel.Size = UDim2.new(1,-50,0,18)
+
+    local version = Text(DragHandle,"v4.9 por Suesa",
+        UDim2.fromOffset(50,25),UDim2.new(1,-50,0,12),9,Enum.Font.Gotham)
+    version.ZIndex = 5
+    Feature.Skin(version,"muted")
+
+    for _,data in pairs(TabButtons) do
+        data.bar = Create("Frame",data.button,{
+            Position = UDim2.fromOffset(0,8),
+            Size = UDim2.fromOffset(3,19),
+            BackgroundColor3 = ACCENT,
+            BorderSizePixel = 0,
+            Visible = false
+        })
+        Corner(data.bar,3)
+    end
+
+    local home = Create("ScrollingFrame",Page,{
+        Name = "HomePanel",
+        Position = UDim2.fromOffset(0,34),
+        Size = UDim2.new(1,0,1,-38),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        ScrollBarThickness = 2,
+        CanvasSize = UDim2.new(),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        Visible = false
+    })
+    Create("UIListLayout",home,{Padding = UDim.new(0,7),SortOrder = Enum.SortOrder.LayoutOrder})
+    Create("UIPadding",home,{
+        PaddingTop = UDim.new(0,2),
+        PaddingBottom = UDim.new(0,4),
+        PaddingLeft = UDim.new(0,2),
+        PaddingRight = UDim.new(0,4)
+    })
+
+    local function Card(parent,size,order)
+        local card = Create("Frame",parent,{
+            Size = size,
+            BorderSizePixel = 0,
+            LayoutOrder = order
+        })
+        Corner(card,11)
+        Stroke(card,ACCENT).Transparency = 0.65
+        return Feature.Skin(card,"surface")
+    end
+
+    local profile = Card(home,UDim2.new(1,0,0,66),1)
+
+    local avatar = Create("ImageLabel",profile,{
+        Position = UDim2.fromOffset(9,9),
+        Size = UDim2.fromOffset(48,48),
+        BackgroundColor3 = ACCENT,
+        BorderSizePixel = 0
+    })
+    Corner(avatar,24)
+
+    Feature.Skin(Text(profile,"Olá, "..Player.DisplayName,
+        UDim2.fromOffset(67,14),UDim2.new(1,-75,0,20),14,Enum.Font.GothamBold),"label")
+
+    Feature.Skin(Text(profile,"@"..Player.Name,
+        UDim2.fromOffset(67,36),UDim2.new(1,-75,0,15),10,Enum.Font.Gotham),"muted")
+
+    task.spawn(function()
+        local ok,image = pcall(function()
+            return Players:GetUserThumbnailAsync(
+                Player.UserId,
+                Enum.ThumbnailType.HeadShot,
+                Enum.ThumbnailSize.Size100x100
+            )
+        end)
+        if ok then avatar.Image = image end
+    end)
+
+    local row = Create("Frame",home,{
+        Size = UDim2.new(1,0,0,52),
+        BackgroundTransparency = 1,
+        LayoutOrder = 2
+    })
+    Create("UIListLayout",row,{
+        FillDirection = Enum.FillDirection.Horizontal,
+        Padding = UDim.new(0,6),
+        SortOrder = Enum.SortOrder.LayoutOrder
+    })
+
+    local function Stat(title,order)
+        local card = Card(row,UDim2.new(1/3,-4,1,0),order)
+
+        local value = Text(card,"--",UDim2.fromOffset(0,8),
+            UDim2.new(1,0,0,20),15,Enum.Font.GothamBold,Enum.TextXAlignment.Center)
+        Feature.Skin(value,"label")
+
+        Feature.Skin(Text(card,title,UDim2.fromOffset(0,31),
+            UDim2.new(1,0,0,13),9,Enum.Font.Gotham,Enum.TextXAlignment.Center),"muted")
+
+        return value
+    end
+
+    local fps = Stat("FPS",1)
+    local online = Stat("Jogadores",2)
+    local session = Stat("Tempo",3)
+
+    local started,last,frames = os.clock(),os.clock(),0
+
+    Connect(RunService.Heartbeat,function()
+        frames += 1
+        local now = os.clock()
+        if now - last >= 1 then
+            local total = math.floor(now - started)
+            fps.Text = tostring(math.floor(frames/(now - last) + 0.5))
+            online.Text = tostring(#Players:GetPlayers())
+            session.Text = string.format("%02d:%02d",total//60,total%60)
+            frames,last = 0,now
+        end
+    end)
+
+    local credits = Card(home,UDim2.new(1,0,0,40),3)
+    Feature.Skin(Text(credits,"Interface, script e animações: Suesa",
+        UDim2.fromOffset(10,0),UDim2.new(1,-20,1,0),10,Enum.Font.GothamMedium),"muted")
+
+    Feature.home = home
+
+end)
+
+--==================================================
+-- CARREGAMENTO E INÍCIO
+--==================================================
+
+local IconKeys = {}
+
+for key in pairs(IconDefinitions) do
+    if key ~= "spoofer" and key ~= "combat" then
+        table.insert(IconKeys,key)
+    end
+end
+
+local TotalIcons = #IconKeys
+local CompletedIcons = 0
+
+local function FinishLoading()
+    if LoadingFinishRequested then return end
+    LoadingFinishRequested = true
+
+    task.spawn(function()
+        local remaining = math.max(0,3-(os.clock()-LoadingStartedAt))
+        if remaining > 0 then
+            task.wait(remaining)
+        end
+
+        if LoadingFinished then return end
+        LoadingFinished = true
+
+        LoadingPercentage.Text = "100%"
+        LoadingDescription.Text = "Interface pronta."
+        Animate(ProgressFill,{Size=UDim2.fromScale(1,1)},0.15)
+
+        Main.Visible = true
+        MainScale.Scale = 0.84
+        Animate(MainScale,{Scale=1},0.35,Enum.EasingStyle.Back)
+
+        local blurTween = Animate(LoadingBlur,{Size=0},0.35)
+        LoadingCard.Visible = false
+        Animate(LoadingOverlay,{BackgroundTransparency=1},0.35)
+        blurTween.Completed:Wait()
+
+        pcall(function() SpinnerAnimation:Cancel() end)
+        pcall(function() LoadingBlur:Destroy() end)
+        pcall(function() LoadingOverlay:Destroy() end)
+    end)
+end
+
+SelectTab("Home")
+UpdatePreview()
+
+for _,key in ipairs(IconKeys) do
+    task.spawn(function()
+        local ok,asset = pcall(LoadIcon,key)
+        if ok and asset then
+            pcall(ApplyLoadedIcon,key,asset)
+            UpdateTheme(false)
+        end
+
+        CompletedIcons += 1
+
+        if not LoadingFinished then
+            local percent = CompletedIcons/TotalIcons*0.95
+            LoadingPercentage.Text = math.floor(percent*100).."%"
+            Animate(ProgressFill,{Size=UDim2.fromScale(percent,1)},0.15)
+        end
+
+        if CompletedIcons >= TotalIcons then
+            FinishLoading()
+        end
+    end)
+end
+
+task.delay(6,FinishLoading)
+
+print("[Havan Hub] Script carregado.")
+-- FIM
