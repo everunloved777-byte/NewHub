@@ -1,0 +1,217 @@
+<roblox version="4">
+<Item class="Script" referent="RBX1">
+<Properties>
+<string name="Name">Leaderstats</string>
+<ProtectedString name="Source"><![CDATA[-- Script em ServerScriptService: só cria a leaderstats
+local Players = game:GetService("Players")
+
+-- Para adicionar outra leaderstat, coloque mais uma linha aqui.
+-- Texto vai entre aspas, número vai sem aspas.
+local LISTA = {
+	{ nome = "Patente", padrao = "Civil" },
+	{ nome = "Divisão", padrao = "N/A" },
+	-- { nome = "Pontos", padrao = 0 },
+}
+
+local function criar(player)
+	local pasta = Instance.new("Folder")
+	pasta.Name = "leaderstats"
+
+	for _, stat in LISTA do
+		local tipo = type(stat.padrao) == "number" and "NumberValue" or "StringValue"
+		local valor = Instance.new(tipo)
+		valor.Name = stat.nome
+		valor.Value = stat.padrao
+		valor.Parent = pasta
+	end
+
+	-- Team não tem padrão: mostra o time atual do jogador
+	local team = Instance.new("StringValue")
+	team.Name = "Team"
+	team.Parent = pasta
+
+	local function atualizarTeam()
+		team.Value = player.Team and player.Team.Name or ""
+	end
+	player:GetPropertyChangedSignal("Team"):Connect(atualizarTeam)
+	atualizarTeam()
+
+	pasta.Parent = player
+end
+
+Players.PlayerAdded:Connect(criar)
+for _, player in Players:GetPlayers() do
+	task.spawn(criar, player)
+end
+]]></ProtectedString>
+</Properties>
+</Item>
+<Item class="Script" referent="RBX2">
+<Properties>
+<string name="Name">DataStore</string>
+<ProtectedString name="Source"><![CDATA[-- Script em ServerScriptService: só salva e carrega
+-- Salva automaticamente tudo que estiver na leaderstats, e o time do jogador
+local Players = game:GetService("Players")
+local DataStoreService = game:GetService("DataStoreService")
+local Teams = game:GetService("Teams")
+
+local store = DataStoreService:GetDataStore("DadosJogador_v2")
+
+local INTERVALO_AUTOSAVE = 120
+local TENTATIVAS = 3
+
+local carregados = {} -- [player] = leaderstats já carregada
+local salvando = 0
+
+local function tentar(fn)
+	local ok, resultado
+	for i = 1, TENTATIVAS do
+		ok, resultado = pcall(fn)
+		if ok then
+			break
+		end
+		warn("[DataStore] Falha:", resultado)
+		if i < TENTATIVAS then
+			task.wait(2 ^ i)
+		end
+	end
+	return ok, resultado
+end
+
+local function salvar(player)
+	local leaderstats = carregados[player]
+	if not leaderstats then
+		return
+	end
+
+	local stats = {}
+	for _, valor in leaderstats:GetChildren() do
+		if valor:IsA("ValueBase") and valor.Name ~= "Team" then
+			stats[valor.Name] = valor.Value
+		end
+	end
+	local dados = { stats = stats, team = player.Team and player.Team.Name }
+
+	salvando += 1
+	tentar(function()
+		store:UpdateAsync("Player_" .. player.UserId, function()
+			return dados, { player.UserId }
+		end)
+	end)
+	salvando -= 1
+end
+
+local function carregar(player)
+	local leaderstats = player:WaitForChild("leaderstats", 30)
+	if not leaderstats then
+		warn("[DataStore] leaderstats não encontrada para", player.Name)
+		return
+	end
+
+	local ok, dados = tentar(function()
+		return store:GetAsync("Player_" .. player.UserId)
+	end)
+
+	if player.Parent ~= Players then
+		return
+	end
+
+	if not ok then
+		player:Kick("Não foi possível carregar seus dados. Entre novamente.")
+		return
+	end
+
+	dados = dados or {}
+
+	for nome, salvo in dados.stats or {} do
+		local valor = leaderstats:FindFirstChild(nome)
+		if valor and typeof(valor.Value) == typeof(salvo) then
+			valor.Value = salvo
+		end
+	end
+
+	carregados[player] = leaderstats
+
+	local team = dados.team and Teams:FindFirstChild(dados.team)
+	if team and team:IsA("Team") and player.Team ~= team then
+		player.Neutral = false
+		player.Team = team
+		if player.Character then
+			player:LoadCharacter()
+		end
+	end
+end
+
+Players.PlayerAdded:Connect(carregar)
+for _, player in Players:GetPlayers() do
+	task.spawn(carregar, player)
+end
+
+Players.PlayerRemoving:Connect(function(player)
+	salvar(player)
+	carregados[player] = nil
+end)
+
+game:BindToClose(function()
+	for player in carregados do
+		task.spawn(salvar, player)
+	end
+	while salvando > 0 do
+		task.wait()
+	end
+end)
+
+task.spawn(function()
+	while true do
+		task.wait(INTERVALO_AUTOSAVE)
+		for player in carregados do
+			task.spawn(salvar, player)
+		end
+	end
+end)
+]]></ProtectedString>
+</Properties>
+</Item>
+<Item class="Script" referent="RBX3">
+<Properties>
+<string name="Name">Personagem</string>
+<ProtectedString name="Source"><![CDATA[-- Script em ServerScriptService
+-- Sem colisão entre jogadores, sem t-shirt e com corpo quadrado
+local Players = game:GetService("Players")
+local PhysicsService = game:GetService("PhysicsService")
+
+local GRUPO = "Jogadores"
+PhysicsService:RegisterCollisionGroup(GRUPO)
+PhysicsService:CollisionGroupSetCollidable(GRUPO, GRUPO, false)
+
+local function ajustar(obj)
+	if obj:IsA("BasePart") then
+		obj.CollisionGroup = GRUPO
+	elseif obj:IsA("ShirtGraphic") or obj:IsA("CharacterMesh") then
+		-- ShirtGraphic = t-shirt; CharacterMesh = formato do corpo no R6
+		task.defer(obj.Destroy, obj)
+	end
+end
+
+local function prepararPersonagem(personagem)
+	personagem.DescendantAdded:Connect(ajustar)
+	for _, obj in personagem:GetDescendants() do
+		ajustar(obj)
+	end
+end
+
+local function prepararJogador(player)
+	player.CharacterAdded:Connect(prepararPersonagem)
+	if player.Character then
+		prepararPersonagem(player.Character)
+	end
+end
+
+Players.PlayerAdded:Connect(prepararJogador)
+for _, player in Players:GetPlayers() do
+	task.spawn(prepararJogador, player)
+end
+]]></ProtectedString>
+</Properties>
+</Item>
+</roblox>
